@@ -759,13 +759,18 @@ void CheckExpandedWidgets(){
           "vertical wheel over an overflowing to-do card scrolls its rows without changing island pages");
     WheelAt(before,120,85,-WHEEL_DELTA);window.Settle();
     SaveFrame(window.Frame(),L"expanded-todos-scrolled.png");
-    int scrolledRowY=-1;
-    for(int y=55;y<120&&toggledTodo.empty();y+=3){Click(before,30,y);if(!toggledTodo.empty())scrolledRowY=y;}
-    const std::vector<std::string> visibleScrolledTodos{"todo-scroll-3","todo-scroll-4","todo-scroll-5","todo-scroll-6"};
-    Check(std::find(visibleScrolledTodos.begin(),visibleScrolledTodos.end(),toggledTodo)!=visibleScrolledTodos.end(),
-          "a visible scrolled to-do row can still be checked");
+    // The single card starts at (18,30); its rows begin at y=58 and
+    // are 24 DIP tall. Two 36-DIP wheel steps show row index three
+    // (todo-scroll-4 after stable partition moves the completed row last).
+    // Click the actual checkbox, not the blank header: a blank click
+    // immediately collapses the island when system animations are disabled.
+    constexpr int scrolledRowY=68;
+    Check(window.Expanded()&&window.Page()==IslandPage::Music,"scrolled to-do card stays expanded");
+    Click(before,25,scrolledRowY);
+    if(toggledTodo!="todo-scroll-4")std::cerr<<"scrolled toggle id="<<toggledTodo<<" expanded="<<window.Expanded()<<'\n';
+    Check(window.Expanded()&&toggledTodo=="todo-scroll-4","the first visible scrolled to-do row can be checked");
     Click(before,60,scrolledRowY);
-    Check(editedTodo==toggledTodo,"the scrolled to-do row can still be edited");
+    Check(window.Expanded()&&editedTodo==toggledTodo,"the checked scrolled to-do row can still be edited");
     for(int step=0;step<10;++step)WheelAt(before,120,85,-WHEEL_DELTA);
     window.Settle();
     Check(window.Page()==IslandPage::Music,"scrolling past the bottom of the to-do list does not turn the page");
