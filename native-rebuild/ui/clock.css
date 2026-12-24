@@ -1,0 +1,110 @@
+@font-face {
+  font-family: Quicksand;
+  src: url("./assets/fonts/Quicksand.otf");
+}
+@font-face {
+  font-family: Allura;
+  src: url("./assets/fonts/Allura.otf");
+}
+/* Ayu clock layouts; point sizes in native rendering are converted to CSS pixels. */
+.clock-preview-disclosure {
+  margin: 24px 0;
+  color: rgba(255, 255, 255, 0.6);
+  font-size: 14px;
+}
+.clock-preview-disclosure summary {
+  cursor: pointer;
+}
+.clock-preview {
+  position: relative;
+  max-width: 100%;
+  height: 240px;
+  margin-top: 20px;
+  overflow: hidden;
+  color: #fff;
+}
+.clock-preview > div {
+  position: absolute;
+  white-space: nowrap;
+  transform: translateX(-50%);
+  font-weight: 400;
+  line-height: 1.2;
+}
+.clock-preview.welfare {
+  width: 410px;
+  height: 166px;
+}
+.welfare > div { left: 205px; }
+.welfare .clock-day {
+  top: 0;
+  font: 104px Allura, cursive;
+  opacity: .322;
+}
+.welfare .clock-time {
+  top: 53px;
+  font: 73.333px "Segoe UI Light", "Segoe UI", sans-serif;
+  letter-spacing: 2px;
+}
+.welfare .clock-date {
+  top: 136px;
+  font: 20px "Segoe UI", sans-serif;
+  letter-spacing: 2px;
+  opacity: .863;
+}
+.clock-preview.mond {
+  width: 460px;
+  height: 182px;
+}
+.mond > div { left: 230px; text-transform: uppercase; }
+.mond .clock-day {
+  top: 139px;
+  font: 21.333px "Segoe UI", sans-serif;
+  letter-spacing: 8px;
+  opacity: .843;
+}
+.mond .clock-date {
+  top: 0;
+  font: 20px "Segoe UI", sans-serif;
+  letter-spacing: 4px;
+  opacity: .824;
+}
+.mond .clock-time {
+  top: 34px;
+  font: 700 82.667px Quicksand, sans-serif;
+  letter-spacing: 2px;
+}
+.clock-preview.insideDream {
+  width: 460px;
+  height: 206px;
+}
+.insideDream > div { left: 230px; }
+.insideDream .clock-day {
+  top: 101px;
+  font: 82.667px Allura, cursive;
+}
+.insideDream .clock-date {
+  top: 68px;
+  font: 21.333px Consolas, monospace;
+  color: #a8b5db;
+  text-transform: uppercase;
+  letter-spacing: 2px;
+}
+.insideDream .clock-time {
+  top: 0;
+  font: 50.667px Consolas, monospace;
+  text-transform: uppercase;
+}
+.clock-preview.custom-color > div { color: var(--clock-color); }
+.clock-preview.sevenSegment { width: 532px; height: auto; aspect-ratio: 532 / 116; }
+.clock-preview.pixel { width: 484px; height: auto; aspect-ratio: 484 / 100; }
+.clock-preview > svg { display: block; width: 100%; height: 100%; }
+.clock-preview.custom-color > svg { color: var(--clock-color); }
+.clock-preview.pixel > svg { shape-rendering: crispEdges; }
+.clock-preview.simple, .clock-preview.largeDate { width: 440px; height: 152px; }
+.clock-preview.simple > div, .clock-preview.largeDate > div { left: 220px; }
+.clock-preview.simple .clock-date { top: 8px; font: 600 18.667px "Microsoft YaHei UI", sans-serif; opacity: 0.765; }
+.clock-preview.simple .clock-time { top: 36px; font: 700 80px "Segoe UI", sans-serif; font-variant-numeric: tabular-nums; }
+.clock-preview.largeDate .clock-time { top: 0; font: 700 88px "Segoe UI", sans-serif; font-variant-numeric: tabular-nums; }
+.clock-preview.analogClassic, .clock-preview.digitalCard, .clock-preview.analogMinimal, .clock-preview.analogSquare { width: 170px; height: 170px; border-radius: 38px; background: rgba(255, 255, 255, 0.12); }
+.clock-preview.analogClassic .clock-time, .clock-preview.digitalCard .clock-time, .clock-preview.analogMinimal .clock-time, .clock-preview.analogSquare .clock-time { left: 85px; top: 52px; font: 600 54px "Segoe UI", sans-serif; font-variant-numeric: tabular-nums; }
+.clock-preview.largeDate .clock-date { top: 116px; font: 700 24px "Segoe UI", sans-serif; }

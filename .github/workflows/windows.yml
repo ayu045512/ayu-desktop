@@ -1,0 +1,49 @@
+name: Windows build and test
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  windows-x64:
+    runs-on: windows-2022
+    timeout-minutes: 45
+    steps:
+      - name: Check out source
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Compile and run non-live release tests
+        shell: pwsh
+        run: ./edition/run_release_checks.ps1
+      - name: Test user-facing documentation and diagnostics
+        shell: pwsh
+        run: |
+          node --test native-rebuild/ui/tests/usage-guide.test.js native-rebuild/ui/tests/diagnostics.test.js native-rebuild/ui/tests/island-notifications.test.js native-rebuild/ui/tests/account.test.js native-rebuild/ui/tests/ui-staging.test.js native-rebuild/ui/tests/native-clock.test.js native-rebuild/ui/tests/music-gallery-sources.test.js native-rebuild/ui/tests/native-organizer.test.js native-rebuild/ui/tests/organizer-archive-settings.test.js native-rebuild/ui/tests/catalog-settings.test.js native-rebuild/ui/tests/application-settings.test.js native-rebuild/ui/tests/privacy-boundaries.test.js native-rebuild/ui/tests/native-weather.test.js
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python edition/test_usage_guide.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Build unsigned test installer and verify extraction
+        shell: pwsh
+        run: |
+          python edition/package.py build-artifacts/ci-output --unsigned-test
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          ./edition/test_install_paths.ps1 -Installer build-artifacts/ci-output/Ayu-Desktop-1.0.0-x64-Setup.exe
+          python edition/verify_release.py build-artifacts/ci-output
+          if ( -ne 0) { exit  }
+      - name: Retain manually requested unsigned test artifacts
+        if: github.event_name == 'workflow_dispatch'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: Ayu-1.0.0-unsigned-test
+          path: build-artifacts/ci-output/
+          if-no-files-found: error
+          retention-days: 7
+      # No publishing or signing credentials on untrusted PR builds.
+
+
+
+
+
+
