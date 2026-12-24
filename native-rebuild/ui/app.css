@@ -544,6 +544,9 @@ svg {
   color: rgba(255, 255, 255, 0.85);
 }
 
+.ayu-taskbar-mode-help { margin: 0 0 12px; padding: 10px 18px; color: var(--beauty-muted, #aaaeb9); font-size: 13px; line-height: 1.65; }
+.ayu-taskbar-mode-help p { margin: 3px 0; }
+.ayu-taskbar-mode-help strong { font-weight: 600; }
 .setting-help {
   margin: 6px 0 0;
   color: rgba(255,255,255,.45);

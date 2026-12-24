@@ -28,17 +28,13 @@ struct DockAppearance {
     int bottomOffset = dock::DefaultBottomOffset;
     dock::Edge edge = dock::Edge::Bottom;
     int iconSpacing = dock::DefaultIconSpacing;
-    int compactOpacity = dock::DefaultCompactOpacity;
-    int compactIconSpacing = dock::DefaultCompactIconSpacing;
     std::optional<DisplayMonitor> monitor;
     bool animation = false;
-    bool reserveCompactWorkArea = false;
     bool hideWhenNativeTaskbarUnlocked = false;
     bool followTaskbarOwner = false;
     bool nativeHandoff = false;
     bool keepDesktopDock = false; // no foreground taskbar: keep the large Dock behind applications
-    bool taskbarForeground = false; // compact, above application windows outside the desktop
-    std::vector<std::string> gamePrograms; // normalized configured exclusions
+    bool verificationMonitorGeometry = false; // only synthetic display tests, never production
 };
 struct DockSystemTrayStatus {
     std::wstring time;
@@ -83,8 +79,7 @@ struct DockWindowPorts {
     std::function<bool(const dock::Item& source, const dock::Item& bin)> recycleItem;
     // The Dock is non-activating; dismiss a popup without relying on focus loss.
     std::function<void()> dismissLaunchpad;
-    // The fixture can negotiate without registering against the live Explorer.
-    std::function<UINT_PTR(DWORD, APPBARDATA&)> appBarMessage;
+    // The fixture can verify native lock transitions without live Explorer settings.
     std::function<bool()> nativeTaskbarUnlocked;
 };
 // The Dock: a glass bar at desktop level, positioned in the primary work
@@ -154,6 +149,7 @@ public:
     float GapOpen() const;
     // Testing: an icon's current on-screen rectangle (animated).
     RECT IconBounds(std::size_t index) const;
+    UINT LayoutDpi() const; // actual renderer scale, may be reduced to fit the monitor
     void RecordAppClick(std::size_t index, const std::string& program);
     // Testing: the dragged icon is outside the Dock and would be removed on release.
     bool Removing() const;

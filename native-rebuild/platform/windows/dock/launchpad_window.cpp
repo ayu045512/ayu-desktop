@@ -1305,7 +1305,7 @@ struct LaunchpadWindow::Impl {
         preferAcrylic=acrylicChoice;
         const bool overrideGlass=edition::launch.load() && !transparentChoice;
         transparent=!overrideGlass && preferTransparent;
-        acrylic=!transparentChoice && (overrideGlass || preferAcrylic || edition::compat.load());
+        acrylic=!transparentChoice && (overrideGlass || preferAcrylic || edition::DrawnGlass(frosted));
         if (!acrylic && window) ForgetAcrylicWindow(window);
     }
     bool Show(RECT dockBounds, bool nextFrosted, bool nextTransparent, bool prepareOnly, dock::Edge edge, bool nextAcrylic) {
@@ -1608,7 +1608,7 @@ struct LaunchpadWindow::Impl {
         const auto layout = CurrentLayout();
         if(acrylic){
             const POINT origin{final.left,final.top};
-            edition::Pane(window,preferAcrylic || edition::launch.load(),frosted);
+            edition::Pane(window,preferAcrylic || (edition::launch.load() && frosted),frosted);
             PaintAcrylic(*canvas,window,edition::launch.load() ? edition::LaunchpadScope : glass_scope::Dock,{0,0,width,height},Radius(),&origin);
         }
         if (collectionView && !compact) {

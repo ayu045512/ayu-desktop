@@ -2,9 +2,19 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {glassComponents,glassDefaults,glassRanges,glassValue,validGlassSettingsCommand,validGlassSettingsState} from '../glass-settings-protocol.js';
 import {validHostMessage} from '../bridge.js';
+import {glassSettingsSection} from '../glass-settings.js';
 
 const state=()=>({version:1,type:'glass-settings-state',saved:true,
   components:Object.fromEntries(glassComponents.map(component=>[component,glassDefaults()]))});
+
+test('frosted and acrylic settings disclose texture softness instead of wallpaper blur',()=>{
+  const markup=glassSettingsSection('dock');
+  assert.match(markup,/data-glass-key="frostBlur"/);
+  assert.match(markup,/data-glass-key="acrylicBlur"/);
+  assert.match(markup,/Texture softness|\u7eb9\u7406\u67d4\u5316/);
+  assert.match(markup,/No wallpaper or screen sampling|\u4e0d\u91c7\u96c6\u58c1\u7eb8\u6216\u5c4f\u5e55/);
+  assert.doesNotMatch(markup,/Background blur|Colour pick-up/);
+});
 
 test('every component has its own complete set of liquid glass defaults',()=>{
   assert.equal(validHostMessage(state()),true);
@@ -70,6 +80,7 @@ test('real component settings edit and reset the Acrylic controls independently'
       }));
       assert.equal(await page.locator('[data-glass-title]').textContent(),'亚克力材质');
       assert.equal(await page.locator('[data-glass-acrylic]').isVisible(),true);
+      assert.equal(await page.locator('[data-glass-acrylic] .glass-settings__note').isVisible(),true);
       assert.equal(await page.locator('[data-glass-groups]').isVisible(),false);
       assert.equal(await page.locator('[data-glass-frost]').isVisible(),false);
       const opacity=page.locator('[data-glass-number="acrylicOpacity"]');

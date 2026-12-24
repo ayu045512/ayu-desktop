@@ -289,7 +289,7 @@ struct ControlCenterWindow::Impl : std::enable_shared_from_this<Impl> {
         if(text.size()==7&&text[0]=='#'){unsigned color=0;if(std::sscanf(text.c_str()+1,"%x",&color)==1)return color&0xffffff;}
         return 0x0067c0;
     }
-    bool Glass()const{return !edition::compat.load()&&(look==Material::Liquid||look==Material::Frosted);}
+    bool Glass()const{return !edition::DrawnGlass(true)&&look==Material::Frosted;}
     bool UseGlass()const{return Glass()&&!solidFallback;}
     void Push(std::string key,Json value){
         if(!shown||!workerGeneration)return;
@@ -462,7 +462,7 @@ struct ControlCenterWindow::Impl : std::enable_shared_from_this<Impl> {
         RECT client{};GetClientRect(window,&client);const float width=client.right*96.f/Dpi(),height=client.bottom*96.f/Dpi();
         if(!canvas->Begin(width,height,Dpi()))return false;
         edition::Pane(window,look==Material::Acrylic,look==Material::Frosted);
-        if(look!=Material::None&&(edition::compat.load()||look==Material::Acrylic)) PaintAcrylic(*canvas,window,glass_scope::Dock,{0,0,width,height},kCornerRadius);
+        if(look!=Material::None&&(edition::DrawnGlass(look==Material::Frosted)||look==Material::Acrylic)) PaintAcrylic(*canvas,window,glass_scope::Dock,{0,0,width,height},kCornerRadius);
         else canvas->Rounded({0,0,width,height},kCornerRadius,UseGlass()?0x000000:0x1e1e22,look==Material::None?1.f/255:UseGlass()?.004f:1.f);
         hits.clear();if(page.empty())Main();else Details(height);
         if(focus>=0&&static_cast<std::size_t>(focus)<hits.size()){const auto r=hits[static_cast<std::size_t>(focus)].rect;canvas->Line(r.x,r.y+r.height-2,r.x+r.width,r.y+r.height-2,0x8ea5ff,1,2);}
@@ -630,9 +630,9 @@ struct ControlCenterWindow::Impl : std::enable_shared_from_this<Impl> {
             else if(wp==kContactTimer&&self->shown){POINT cursor{};GetCursorPos(&cursor);if(cursor.x!=self->cursor.x||cursor.y!=self->cursor.y){self->cursor=cursor;if(!self->UpdateMaterial())self->Fallback();}}
             else if(wp==kMaterialStartTimer&&self->shown)self->CheckMaterial(true);return 0;
         case edition::Refresh:
-            if(edition::compat.load()){self->material.Detach();KillTimer(self->window,kMaterialStartTimer);KillTimer(self->window,kContactTimer);}
+            if(!self->Glass()){self->material.Detach();KillTimer(self->window,kMaterialStartTimer);KillTimer(self->window,kContactTimer);}
             self->Render();return 0;
-        case LumeAcrylicChangedMessage:if(edition::compat.load()||self->look==Material::Acrylic)self->Render();return 0;
+        case LumeAcrylicChangedMessage:if(self->look!=Material::None&&!self->Glass())self->Render();return 0;
         case LumeMaterialStatusChangedMessage:self->CheckMaterial();return 0;
         case kBluetoothState:if(self->bluetoothGeneration&&static_cast<cc::PanelWorker::Generation>(wp)==self->bluetoothGeneration){
             auto value=Json::parse(self->bluetoothWorker->Take(self->bluetoothGeneration),nullptr,false);

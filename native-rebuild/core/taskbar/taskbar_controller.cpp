@@ -19,7 +19,10 @@ Preferences Controller::Effective() const {
     }
     const auto owner = dockOwner.load();
     if (owner == DockOwner::Windows) {
-        value.autoHideTaskbar = false; // Restore Explorer's original auto-hide and visibility.
+        // Preserve the explicit session preference while Windows owns the bar.
+        // Dock's transient full-hide ends here, not the user's edge auto-hide.
+        value.autoHideTaskbar=record_.preferences.enabled&&record_.preferences.autoHideTaskbar&&!trayReveal_;
+        value.hideBehavior=HideBehavior::AutoHide;
         return value;
     }
     if (RequiresNativeTaskbarHide(owner) || editionLocked.load()) {
@@ -127,8 +130,12 @@ bool Controller::RestoreHiding() {
     // failed visibility restore must not leave global auto-hide enabled.
     const bool styled=stableNativeHidden_&&dockOwner.load()==DockOwner::Windows&&
         record_.preferences.enabled&&record_.preferences.transparentTaskbar;
-    if (!ApplyVisibility(false,false,styled)) failure = error_;
-    else stableNativeHidden_=false;
+    // Win11 applies ABM_SETSTATE asynchronously; show the native window after it.
+    const bool win11=(mode_==Mode::Windows11X64||mode_==Mode::Windows11Arm64)&&dockOwner.load()==DockOwner::Windows;
+    if (!win11) {
+        if (!ApplyVisibility(false,false,styled)) failure = error_;
+        else stableNativeHidden_=false;
+    }
     if (record_.ownsAutoHide) {
         bool current = false;
         auto error = port_.ReadAutoHide(current);
@@ -140,6 +147,7 @@ bool Controller::RestoreHiding() {
         }
         if (failure == Error::None) failure = error;
     }
+    if (win11 && !ApplyVisibility(false,false,styled) && failure==Error::None) failure=error_;
     return failure == Error::None ? true : Fail(failure);
 }
 bool Controller::ApplyHiding(const Preferences& preferences) {
@@ -208,6 +216,31 @@ bool Controller::MaintainHiding() {
 void Controller::ConfirmNativeReveal() {
     // Only during the explicitly requested Classic/Native handoff, not a
     // generic shell visibility watchdog. Never re-show an auto-hidden bar.
+    const bool win11=mode_==Mode::Windows11X64||mode_==Mode::Windows11Arm64;
+    if (win11) {
+        if (dockOwner.load()!=DockOwner::Windows ||
+            (!editionUnlocked.load()&&!SelectsNativeTaskbar(maximizedTaskbarMode.load())) ||
+            Effective().autoHideTaskbar || record_.ownsAutoHide || !record_.hiddenTaskbars.empty()) return;
+        // A disabled beauty preference may have released the visibility port.
+        const bool temporary=!acquired_;
+        const auto previousError=error_;
+        if (temporary && !Acquire(false)) { error_=previousError; return; }
+        bool autoHidden=true;
+        std::vector<Visibility> windows;
+        if ((!temporary || !HasRecovery(record_)) && !Effective().autoHideTaskbar &&
+            port_.ReadAutoHide(autoHidden)==Error::None&&!autoHidden&&
+            port_.ReadVisibility(windows)==Error::None) {
+            for (auto window:windows) {
+                if (dockOwner.load()!=DockOwner::Windows) break;
+                if (!window.visible) {
+                    window.visible=true;
+                    port_.RestoreVisibility(window);
+                }
+            }
+        }
+        if (temporary) { port_.Release(); acquired_=false; transparencyAcquired_=false; }
+        return;
+    }
     if (!acquired_ || mode_!=Mode::Classic || !UsesStableNativeBackdrop(maximizedTaskbarMode.load()) ||
         dockOwner.load()!=DockOwner::Windows || record_.preferences.autoHideTaskbar ||
         record_.ownsAutoHide || !record_.hiddenTaskbars.empty()) return;
@@ -257,7 +290,8 @@ bool Controller::ApplyVisibility(bool fullyHidden,bool inPlace,bool styled) {
         // Repair a stale native-mode receipt from an earlier build only when
         // Windows explicitly owns its bar and native auto-hide is really off.
         // A genuine auto-hide/full-hide preference must keep its original state.
-        if (mode_==Mode::Classic && UsesStableNativeBackdrop(maximizedTaskbarMode.load()) &&
+        if ((mode_==Mode::Windows11X64||mode_==Mode::Windows11Arm64||
+             (mode_==Mode::Classic&&UsesStableNativeBackdrop(maximizedTaskbarMode.load()))) &&
             dockOwner.load()==DockOwner::Windows && !record_.preferences.autoHideTaskbar &&
             !record_.ownsAutoHide) {
             bool stale=false;

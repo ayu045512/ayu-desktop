@@ -27,7 +27,7 @@ dialog.innerHTML=`
   ${range("launchAlpha","背景不透明度",87,5)}
   <label class="qy-check"><input id="qy-widgets" type="checkbox" role="switch" checked>自定义组件玻璃背景不透明度</label>
   ${range("widgetAlpha","背景不透明度",81,5)}
-  ${range("blur","启动台模糊程度",72)}
+  ${range("blur","启动台纹理柔化",72)}
   <p>各组件的材质和模糊程度在各自设置页调整。选择「无材质」时背景透明。</p>
 </section>
 <section>
@@ -67,7 +67,7 @@ function saveStyle(){
 function render(message){
   const q=message.qy;
 
-  const mode=q.maximizedTaskbarMode===2?"none":"native";
+  const mode=q.maximizedTaskbarMode===3?"windows":q.maximizedTaskbarMode===2?"none":"native";
   document.documentElement.dataset.ayuTaskbarMode=mode;
   const modeControl=document.getElementById("ayu-taskbar-mode");
   if(modeControl)modeControl.value=mode;
@@ -76,11 +76,11 @@ function render(message){
   const key=keys.find(([,vk])=>vk===q.vk)?.[0]||"?";
   const combo=[...modifiers.filter(([,bit])=>q.mods&bit).map(([name])=>name),key].join(" + ");
   const failed=q.locked&&(!q.automatic||q.dockOwns)&&!message.applying&&(!message.hideApplied||!message.fullyHidden);
-  status.textContent=!q.bound?"快捷键不可用，请更换组合后保存。":
+  status.textContent=mode==="windows"?"Windows 原生模式，无需快捷键解锁。":!q.bound?"快捷键不可用，请更换组合后保存。":
     message.applying?"正在应用设置…":failed?"隐藏未生效，请先解锁并退出其他任务栏管理程序。":
     (q.automatic?(q.locked?"按窗口自动切换":"使用 Windows 任务栏"):(q.locked?"已锁定隐藏":"未锁定"))+"　·　"+combo;
-  $("#qy-toggle").disabled=message.applying||(!q.bound&&!q.locked);
-  $("#qy-toggle").textContent=q.automatic?(q.locked?"使用 Windows 任务栏":"恢复自动切换"):(q.locked?"解除锁定":"锁定隐藏");
+  $("#qy-toggle").disabled=mode==="windows"||message.applying||(!q.bound&&!q.locked);
+  $("#qy-toggle").textContent=mode==="windows"?"Windows 原生模式":q.automatic?(q.locked?"使用 Windows 任务栏":"恢复自动切换"):(q.locked?"解除锁定":"锁定隐藏");
   if(!edit){
     switches.forEach(el=>el.checked=!!(q.mods&Number(el.value)));
     $("select").value=q.vk;
@@ -93,7 +93,7 @@ host?.addEventListener?.("message",({data})=>{
   if(data?.type==="taskbar-state"&&data.qy)render(data);
 });
 document.addEventListener("change",e=>{
-  if(e.target.id==="ayu-taskbar-mode")send("taskbar-mode",{mode:e.target.value==="none"?2:1});
+  if(e.target.id==="ayu-taskbar-mode")send("taskbar-mode",{mode:e.target.value==="windows"?3:e.target.value==="none"?2:1});
 });
 if(host)send("read");
 document.addEventListener("click",e=>{

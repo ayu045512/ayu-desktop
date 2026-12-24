@@ -124,7 +124,7 @@ LPARAM At(DockSession& session, float x, float y) {
     RECT bar{}, icons{};
     Check(GetWindowRect(Find(L"LumeNativeDesktopDockBar"), &bar) &&
           GetWindowRect(session.Handle(), &icons), "find Dock layers");
-    const double scale = GetDpiForWindow(session.Handle()) / 96.0;
+    const double scale = session.VerificationLayoutDpi() / 96.0;
     return MAKELPARAM(bar.left - icons.left + static_cast<int>(std::lround(x * scale)),
                      bar.top - icons.top + static_cast<int>(std::lround(y * scale)));
 }
@@ -134,6 +134,9 @@ void RightClick(DockSession& session, float x, float y, Action action = Action::
     Check(timer != 0, "start modal menu driver");
     SendMessageW(session.Handle(), WM_RBUTTONUP, 0, At(session, x, y));
     KillTimer(nullptr, timer); drive = nullptr;
+    if(current.opened!=1 || Find(L"LumeWidgetMenuWindow"))
+        std::fprintf(stderr,"menu fixture x=%.1f y=%.1f action=%d opened=%u remaining=%p foreground=%p\n",
+            x,y,static_cast<int>(action),current.opened,static_cast<void*>(Find(L"LumeWidgetMenuWindow")),static_cast<void*>(GetForegroundWindow()));
     Check(current.opened == 1 && !Find(L"LumeWidgetMenuWindow"), "one real menu opens and closes");
 }
 void Pump(DWORD ms) {
@@ -205,7 +208,7 @@ LPARAM PanelAt(HWND window, float x, float y) {
     const auto dpi = GetDpiForWindow(window);
     return MAKELPARAM(static_cast<int>(std::lround(x * dpi / 96)), static_cast<int>(std::lround(y * dpi / 96)));
 }
-void RunningAreaScenario(bool compactOnly = false) {
+void RunningAreaScenario() {
     using namespace lume;
     const auto on = ui::ParsePageCommand(L"v1|dock|showRunning|true");
     const auto off = ui::ParsePageCommand(L"v1|dock|showRunning|false");
@@ -228,7 +231,7 @@ void RunningAreaScenario(bool compactOnly = false) {
     legacy.erase("edge");
     legacy.erase("showStartMenu");
     legacy.erase("launchpadEnabled");
-    legacy.erase("compactOpacity"); legacy.erase("compactIconSpacing");
+    legacy["compactOpacity"]=0; legacy["compactIconSpacing"]=24;
     files.values["running-area.json"] = legacy.dump();
     unsigned managerActivations = 0, trayActivations = 0;
     POINT trayAnchor{};
@@ -266,20 +269,11 @@ void RunningAreaScenario(bool compactOnly = false) {
     SendMessageW(session.Handle(), WM_LBUTTONUP, 0, blank);
     for (unsigned frame = 0; frame < 12 && IsWindowVisible(pad); ++frame) Pump(75);
     Check(!IsWindowVisible(pad), "clicking empty non-activating Dock background closes launchpad");
-    Check(initial.value("compactOpacity", -1) == 95 && initial.value("compactIconSpacing", -1) == 4,
-          "legacy Dock has independent compact defaults");
-    const auto opacity = session.HandlePage(ui::ParsePageCommand(L"v1|dock|compactOpacity|0"));
-    const auto gap = session.HandlePage(ui::ParsePageCommand(L"v1|dock|compactIconSpacing|24"));
-    dock::Preferences compactSaved;
-    Check(opacity && gap && nlohmann::json::parse(*opacity).value("saved", false) &&
-          nlohmann::json::parse(*gap).value("saved", false) &&
-          dock::Decode(files.values["running-area.json"], compactSaved, platform::windows::dock_sources::PathKey) &&
-          compactSaved.compactOpacity == 0 && compactSaved.compactIconSpacing == 24 &&
-          compactSaved.iconSpacing == prefs.iconSpacing, "native settings roundtrip independently from desktop spacing");
-    Check(ui::ParsePageCommand(L"v1|dock|compactOpacity|101") == PageCommand::Invalid &&
-          ui::ParsePageCommand(L"v1|dock|compactIconSpacing|25") == PageCommand::Invalid,
-          "compact controls enforce bounds");
-    if (compactOnly) return;
+    Check(!initial.contains("compactOpacity") && !initial.contains("compactIconSpacing"),
+          "retired settings are not published");
+    Check(ui::ParsePageCommand(L"v1|dock|compactOpacity|0") == PageCommand::Invalid &&
+          ui::ParsePageCommand(L"v1|dock|compactIconSpacing|24") == PageCommand::Invalid,
+          "retired commands are rejected");
     Check(session.HandlePage(PageCommand::DockNoMaterial).has_value() && !session.Snapshot().acrylic,
           "changing Dock material clears acrylic");
     session.HandlePage(ui::ParsePageCommand(L"v1|dock|launchpadScale|83"));
@@ -328,9 +322,18 @@ void RunningAreaScenario(bool compactOnly = false) {
           std::count_if(hidden.begin(), hidden.end(), [](const auto& item) { return item.kind == dock::Kind::Lume; }) == 1 &&
           hidden.front().kind == dock::Kind::Launchpad && hidden.back().kind == dock::Kind::SystemTray,
           "fixed applications, fixed Lume, launchpad and control center stay visible");
-    Check(disabled.value("visibleItems", std::size_t{0}) == hidden.size() &&
-          initial.value("visibleItems", std::size_t{0}) > hidden.size(),
-          "real Dock item projection removes the manager running entry immediately");
+    auto runningPrefs=session.Snapshot();
+    runningPrefs.showRunning=true;
+    const auto shown=dock::DockItemsFor(runningPrefs,prefs.pinned,apps,
+        platform::windows::dock_sources::PathKey,lumePath,true);
+    Check(shown.size()>hidden.size()&&std::any_of(shown.begin(),shown.end(),[](const auto& item){
+        return item.kind==dock::Kind::Running||item.kind==dock::Kind::Window;
+    }),"the independent running program is removed by the running-area switch");
+    // On this isolated desktop the manager is already pinned. The current model
+    // must not duplicate it in the running area; turning that area off preserves the pin.
+    Check(disabled.value("visibleItems", std::size_t{0})==hidden.size() &&
+          initial.value("visibleItems", std::size_t{0})==hidden.size(),
+          "real isolated Dock retains one pinned manager without a duplicate running entry");
     const auto clickSystem = [&](const std::vector<dock::Item>& projection, dock::Kind kind) {
         const auto item = std::find_if(projection.begin(), projection.end(), [=](const auto& i) { return i.kind == kind; });
         Check(item != projection.end(), "expected system icon is visible");
@@ -574,7 +577,7 @@ LRESULT CALLBACK InspectNativeMenu(HWND hwnd, UINT message, WPARAM w, LPARAM l) 
         wchar_t label[40]{};
         GetMenuStringW(menu, 0, label, ARRAYSIZE(label), MF_BYPOSITION);
         ++nativeMenu->opened;
-        nativeMenu->wrapped = GetMenuItemCount(menu) == 1 && wcscmp(label, L"LumeDesktop") == 0 &&
+        nativeMenu->wrapped = GetMenuItemCount(menu) == 1 && (wcscmp(label, L"Ayu Desktop") == 0 || wcscmp(label,L"\u963f\u865e\u684c\u9762")==0) &&
                               submenu && GetMenuItemCount(submenu) > 0;
     }
     return CallWindowProcW(nativeMenu->previous, hwnd, message, w, l);
@@ -642,13 +645,27 @@ void ShellMenuScenario() {
         SetWindowLongPtrW(window, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(inspection.previous));
         nativeMenu = nullptr;
         Check(inspection.opened == (fallback ? 1u : 0u) && (!fallback || inspection.wrapped),
-              "when needed, the fallback opens just one LumeDesktop submenu");
+              "when needed, the fallback opens just one Ayu Desktop submenu");
         return expected;
     };
     const auto folder = DockWindow::Slot(items, 1);
     RightClick(session, folder.x + folder.width / 2, 96, Action::Settings);
-    const auto nextFolder = DockWindow::Slot(items, 2);
-    RightClick(session, (folder.x + folder.width + nextFolder.x) / 2, 50);
+    // The test clicks resting-layout coordinates, not moving hover springs.
+    // Finish the first modal menu and let its asynchronous window/layout messages settle.
+    SendMessageW(session.Handle(),WM_MOUSELEAVE,0,0);
+    Pump(300);
+    const auto firstBounds=session.VerificationIconBounds(1);
+    const auto secondBounds=session.VerificationIconBounds(2);
+    RECT barBounds{};
+    Check(GetWindowRect(Find(L"LumeNativeDesktopDockBar"),&barBounds)&&
+          !IsRectEmpty(&firstBounds)&&!IsRectEmpty(&secondBounds)&&
+          firstBounds.right<secondBounds.left,"actual rendered icons have a distinct clickable gap");
+    const double scale=session.VerificationLayoutDpi()/96.0;
+    const auto gapX=static_cast<float>(((firstBounds.right+secondBounds.left)/2-barBounds.left)/scale);
+    const auto gapY=static_cast<float>(((firstBounds.top+firstBounds.bottom)/2-barBounds.top)/scale);
+    std::fprintf(stderr,"rendered gap x=%.1f y=%.1f bar=%ld first=%ld..%ld second=%ld..%ld\n",
+                 gapX,gapY,barBounds.left,firstBounds.left,firstBounds.right,secondBounds.left,secondBounds.right);
+    RightClick(session,gapX,gapY);
     Check(requests == 0 && settings == 1, "bar space under and between icons keeps the original Dock menu");
     for (const auto index : {std::size_t{0}, items.size() - 1}) {
         const auto slot = DockWindow::Slot(items, index);
@@ -903,7 +920,7 @@ void Scenario() {
             Pump(400);
             RECT bounds{};
             Check(GetWindowRect(Find(L"LumeNativeDesktopDockBar"), &bounds), "read real Dock bar bounds");
-            const auto expected = DockWindow::Width(currentItems()) * GetDpiForWindow(session.Handle()) / 96.f;
+            const auto expected = DockWindow::Width(currentItems()) * session.VerificationLayoutDpi() / 96.f;
             Check(std::abs(bounds.right - bounds.left - expected) <= 2, "real Dock follows manager visibility");
         };
         checkWidth();
@@ -1208,11 +1225,6 @@ int wmain(int argc, wchar_t** argv) {
         std::puts("PASS isolated animated Dock repeated toggle latency and first-frame icons");
         return 0;
     }
-    if (argc > 1 && wcscmp(argv[1], L"--compact-ui-scenario") == 0) {
-        RunningAreaScenario(true);
-        std::puts("PASS native compact settings persistence and launchpad click-away");
-        return 0;
-    }
     if (argc > 1 && wcscmp(argv[1], L"--preview") == 0) { PopupProbe(true); return 0; }
     if (argc > 1 && wcscmp(argv[1], L"--startup-recovery-scenario") == 0) {
         StartupRecoveryScenario();
@@ -1238,9 +1250,7 @@ int wmain(int argc, wchar_t** argv) {
     const bool toggleOnly = argc > 1 && wcscmp(argv[1], L"--toggle-latency") == 0;
     const bool animationToggleOnly = argc > 1 && wcscmp(argv[1], L"--toggle-animation-latency") == 0;
     const bool recoveryOnly = argc > 1 && wcscmp(argv[1], L"--startup-recovery") == 0;
-    const bool compactUiOnly = argc > 1 && wcscmp(argv[1], L"--compact-ui") == 0;
-    auto command = std::wstring(L"\"") + executable + (compactUiOnly ? L"\" --compact-ui-scenario" :
-        animationToggleOnly ? L"\" --toggle-animation-latency-scenario" :
+    auto command = std::wstring(L"\"") + executable + (animationToggleOnly ? L"\" --toggle-animation-latency-scenario" :
         toggleOnly ? L"\" --toggle-latency-scenario" :
         recoveryOnly ? L"\" --startup-recovery-scenario" :
         diagnosticOnly ? L"\" --drag-diagnostics-scenario" : L"\" --scenario");

@@ -33,11 +33,11 @@ const groups=()=>[
     ['shadowFactor',t('阴影强度','Shadow intensity')],['shadowExpand',t('阴影扩散','Shadow spread')],
     ['shadowX',t('阴影位置 X','Shadow offset X')],['shadowY',t('阴影位置 Y','Shadow offset Y')]]],
 ];
-const frostRows=()=>[['frostTint',t('取色强度','Colour pick-up')],['frostBlur',t('模糊','Blur')],['frostBrightness',t('亮度','Brightness')]];
+const frostRows=()=>[['frostTint',t('透光强度','Translucency')],['frostBlur',t('纹理柔化','Texture softness')],['frostBrightness',t('亮度','Brightness')]];
 const acrylicRows=()=>[
   ['acrylicColor',t('色调','Tint')],
   ['acrylicOpacity',t('色调浓度 (%)','Tint strength (%)')],
-  ['acrylicBlur',t('背景模糊 (%)','Background blur (%)')],
+  ['acrylicBlur',t('纹理柔化 (%)','Texture softness (%)')],
   ['acrylicGrain',t('颗粒强度 (%)','Grain intensity (%)')],
 ];
 const acrylicTitle=()=>t('亚克力材质','Acrylic');
@@ -73,8 +73,8 @@ export function glassSettingsSection(component) {
     `<div class="glass-settings__panel" data-glass-groups><div class="glass-settings__tabs" role="tablist">${groups().map(([id,label])=>
       `<button type="button" role="tab" data-glass-tab="${id}" aria-selected="${store.tab===id}">${h(label)}</button>`).join('')}</div>${groups().map(([id,label,rows])=>
       `<div class="glass-settings__grid" role="tabpanel" aria-label="${h(label)}" data-glass-group="${id}"${store.tab===id?'':' hidden'}>${rows.map(([key,text])=>row(component,key,text,values)).join('')}</div>`).join('')}</div>`+
-    `<div class="glass-settings__panel" data-glass-frost hidden><div class="glass-settings__grid">${frostRows().map(([key,text])=>row(component,key,text,values)).join('')}</div></div>`+
-    `<div class="glass-settings__panel" data-glass-acrylic hidden><div class="glass-settings__grid">${acrylicRows().map(([key,text])=>row(component,key,text,values)).join('')}</div></div></section>`;
+    `<div class="glass-settings__panel" data-glass-frost hidden><div class="glass-settings__grid">${frostRows().map(([key,text])=>row(component,key,text,values)).join('')}</div><p class="glass-settings__note">${t('直接透出当前桌面，柔化仅作用于材质纹理，不采集壁纸或屏幕。','The current desktop shows through; softness affects only the material texture. No wallpaper or screen sampling.')}</p></div>`+
+    `<div class="glass-settings__panel" data-glass-acrylic hidden><div class="glass-settings__grid">${acrylicRows().map(([key,text])=>row(component,key,text,values)).join('')}</div><p class="glass-settings__note">${t('直接透出当前桌面，柔化仅作用于材质纹理，不采集壁纸或屏幕。','The current desktop shows through; softness affects only the material texture. No wallpaper or screen sampling.')}</p></div></section>`;
 }
 
 // send(action,fields) posts one "glass-settings" command.

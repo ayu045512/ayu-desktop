@@ -154,7 +154,7 @@ struct NotesPageWindow::State : std::enable_shared_from_this<State> {
     bool ready = false, closing = false, closeRequested = false;
     bool transparentHost = false, transparentView = false;
 
-    bool Acrylic() const { return Compact() && (edition::compat.load() || options.preferences.acrylic); }
+    bool Acrylic() const { return Compact() && (edition::DrawnGlass(options.preferences.frosted) || options.preferences.acrylic); }
 
     void ReleaseAcrylic() {
         if (!acrylicWindow) return;

@@ -1,3 +1,4 @@
+#include "platform/windows/edition.h"
 #include "apps/shell/desktop_application.h"
 #include "platform/windows/folia_runtime_download.h"
 #include "apps/shell/desktop_service_lifecycle.h"
@@ -187,7 +188,7 @@ struct DesktopApplication::State {
     }
     void DispatchNativeMaterial(NativeMaterialRequest request,bool permissionChecked=false){
         if(exiting)return;
-        if(!permissionChecked&&materialPermission.Defer(request,thread,options.verification))return;
+        if(!permissionChecked&&!edition::DrawnGlass(true)&&materialPermission.Defer(request,thread,options.verification))return;
         if(request.target==NativeMaterialTarget::Note){
             if(const auto message=notes.HandleMaterialSelection(request))Post(*message);
         } else if(request.target==NativeMaterialTarget::MusicDesktop){
@@ -1287,7 +1288,6 @@ struct DesktopApplication::State {
     }
     void SetGamePreferences(const application_settings::Preferences& prefs) {
         gamePolicy.Configure(true,prefs.gamePrograms);
-        dock.SetGamePrograms(prefs.gamePrograms);
         window_layer::Refresh();
     }
     bool ObserveGame(const window_layer::Context& state) {
@@ -1394,7 +1394,7 @@ struct DesktopApplication::State {
     }
     void Dispatch(ui::PageCommand command,bool permissionChecked=false,HWND source=nullptr){
         if(exiting)return;
-        if(!permissionChecked&&materialPermission.Defer(command,source?source:window.Handle(),thread,options.verification,source))return;
+        if(!permissionChecked&&!edition::DrawnGlass(true)&&materialPermission.Defer(command,source?source:window.Handle(),thread,options.verification,source))return;
         if(source&&(command==ui::PageCommand::TodayTodoLiquidGlass||command==ui::PageCommand::TodayTodoFrostedGlass||command==ui::PageCommand::TodayTodoAcrylic||command==ui::PageCommand::TodayTodoSolid||command==ui::PageCommand::TodayTodoMaterialNone)){
             if(const auto message=todayTodo.HandleMaterialSelection(command,source)){Post(*message);Wake();}
             return;

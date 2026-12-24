@@ -1,4 +1,5 @@
 #include "platform/windows/widget_ui/native_widget_window.h"
+#include "platform/windows/edition.h"
 #include <objbase.h>
 #include <atomic>
 #include <cstdlib>
@@ -832,6 +833,9 @@ int main(int argc,char** argv){
     }
     Expect(argc==1,"Usage: lume-native-widget-window-test [--snap-dedup|--snap-handoff|--snap-release|--snap-system-release|--snap-dpi-anchor|--capture-presentation <directory>]");
     Expect(SnapRegression(false)==0&&SnapRegression(true)==0,"snap redraw and interaction handoff regressions");
+    // Use the production OS material selection; Win10 cannot exercise Win11 capture.
+    lume::edition::Load();
+    const bool nativeGpu = !lume::edition::DrawnGlass(true);
     HMODULE glass=LoadLibraryW(L"AyuGlass.dll");Expect(glass!=nullptr,"shared glass library");
     auto address=GetProcAddress(glass,"LumeMaterialStatistics");LumeMaterialStatisticsFn statistics=nullptr;
     std::memcpy(&statistics,&address,sizeof(statistics));Expect(statistics!=nullptr,"statistics export");
@@ -858,7 +862,7 @@ int main(int argc,char** argv){
         ports.materialBottomInset=[](float,float){return 36u;};
         NativeWidgetWindow second(GetModuleHandleW(nullptr),L"Shared material verification",limits,ports);
         Expect(!first.Handle()&&stats().users==0,"no resources before enable");
-        auto p=lume::widget::Defaults(limits);p.placed=true;p.x=60;p.y=80;
+        auto p=lume::widget::Defaults(limits);p.placed=true;p.x=60;p.y=80;p.frosted=true; // Frosted now uses the same translucent CPU pane on both Windows versions.
         Expect(first.Configure(p)&&first.Start(),"first native window starts");
         p.x=460;
         Expect(second.Configure(p)&&second.Start(),"second native window starts");
@@ -866,8 +870,9 @@ int main(int argc,char** argv){
         SendMessageW(second.Handle(),LumeMaterialStatusChangedMessage,0,0);
         Expect(paints==beforeMaterialReady+1,"material readiness refreshes the layered foreground");
         auto shared=stats();
-        Expect(shared.users==2&&shared.devices==1,"two material leases share one GPU device");
-        Expect(panelRequests>=2,"business panels are passed through the common material lease");
+        if(nativeGpu) Expect(shared.users==2&&shared.devices==1,"two frosted material leases share one GPU device");
+        else Expect(shared.users==0&&shared.devices==0,"compatible frosted widgets use the existing drawn material");
+        if(nativeGpu) Expect(panelRequests>=2,"business panels are passed through the common material lease");
         Expect(SendMessageW(first.Handle(),WM_TIMER,123,0)==71&&events==1,"business events remain feature owned");
         Expect(SendMessageW(first.Handle(),WM_LBUTTONDBLCLK,MK_LBUTTON,MAKELPARAM(50,80))==72&&inputEvents==1,
                "double click reaches feature instead of being lost in shared window");
@@ -908,7 +913,7 @@ int main(int argc,char** argv){
         Expect(dragCount==1,"locked window cannot start dragging");
         SetWindowLongPtrW(first.Handle(),GWLP_WNDPROC,reinterpret_cast<LONG_PTR>(originalProcedure));
         SendMessageW(first.Handle(),WM_CLOSE,0,0);Expect(actions==1,"close dispatches persistence action");
-        first.Stop();Expect(!first.Handle()&&stats().users==1,"closing one does not close the other");
+        first.Stop();Expect(!first.Handle()&&second.Handle()&&stats().users==(nativeGpu?1u:0u),"closing one does not close the other");
         Expect(second.Paint(),"remaining widget still draws");
         second.Stop();
         shared=stats();
@@ -918,6 +923,10 @@ int main(int argc,char** argv){
         }),"last lease asynchronously releases shared resources");
         for(int i=0;i<3;++i){Expect(first.Start(),"restart");first.Stop();}
         Expect(stats().users==0,"repeated lifecycle releases leases");
+        p.frosted=false;
+        Expect(first.Configure(p)&&first.Start()&&first.Paint(),"transparent liquid widget still draws");
+        Expect(stats().users==0,"transparent liquid widget holds no GPU material lease");
+        first.Stop();
     }
     FreeLibrary(glass);CoUninitialize();
     std::cout<<"native widget shared material lifecycle passed\n";

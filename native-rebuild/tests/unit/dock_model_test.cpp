@@ -249,6 +249,20 @@ int main() {
             {{"C:\\Windows\\System32\\wbem\\wmic.exe", "WMIC"}}, key);
         Check(system.size() == 5 && !system[2].running, "Windows folders never claim programs");
     }
+    {   // Steam's own helper belongs to its pin; installed Steam apps do not.
+        const std::string steam = "C:\\Program Files (x86)\\Steam\\steam.exe";
+        const std::string wallpaper = "C:\\Program Files (x86)\\Steam\\steamapps\\common\\wallpaper_engine\\bin\\wallpaperui.exe";
+        const std::string game = "C:\\Program Files (x86)\\Steam\\steamapps\\common\\game\\game.exe";
+        const std::string helper = "C:\\Program Files (x86)\\Steam\\bin\\cef\\cef.win64\\steamwebhelper.exe";
+        const auto library = DockItems({steam}, {steam}, {{wallpaper, "Wallpaper Engine"}, {game, "Game"}}, key);
+        Check(library.size() == 6 && !library[2].running && library[4].kind == Kind::Running &&
+              library[4].path == wallpaper && library[5].kind == Kind::Running && library[5].path == game,
+              "Steam library programs have independent running icons");
+        const auto both = DockItems({steam}, {steam}, {{wallpaper, "Wallpaper Engine"}, {helper, "Steam UI"}}, key);
+        Check(both.size() == 5 && both[2].running && both[2].runningProgram == helper &&
+              both.back().kind == Kind::Running && both.back().path == wallpaper,
+              "Steam helper stays grouped while Wallpaper Engine retains its own icon");
+    }
     {   // A program whose windows are all minimized appears only as its window thumbnails,
         // but a pinned one still shows its running dot.
         RunningApp hidden{"C:\\Apps\\music.exe", "Music"}, other{"C:\\Apps\\editor.exe", "Editor"};
@@ -477,10 +491,14 @@ int main() {
           decoded.bottomOffset == 160 && decoded.iconSpacing == 24, "Dock position and spacing survive save/reopen");
     appearance.launchpadScale=83;appearance.launchpadIconScale=50;
     appearance.launchpadSpacingX=3;appearance.launchpadSpacingY=21;
-    appearance.compactOpacity=0;appearance.compactIconSpacing=21;
     appearance.launchpadList=true;appearance.launchpadShowNames=false;
     Check(Encode(appearance,text)&&Decode(text,decoded,key)&&decoded.launchpadScale==83&&decoded.launchpadIconScale==50,"launchpad size and icons persist independently");
-    Check(decoded.compactOpacity==0&&decoded.compactIconSpacing==21,"compact dock appearance round-trips");
+    const auto legacyCompact = text.substr(0,text.find_last_of('}')) + ",\"compactOpacity\":0,\"compactIconSpacing\":21}";
+    Check(Decode(legacyCompact,decoded,key)&&decoded.iconSpacing==24&&decoded.launchpadScale==83,
+          "retired compact fields migrate without losing active layout");
+    std::string migratedCompact;
+    Check(Encode(decoded,migratedCompact)&&migratedCompact.find("compactOpacity")==std::string::npos&&
+          migratedCompact.find("compactIconSpacing")==std::string::npos,"retired fields are not written again");
     Check(decoded.launchpadSpacingX==3&&decoded.launchpadSpacingY==21&&decoded.launchpadList&&!decoded.launchpadShowNames,
           "launchpad layout options persist independently");
     Check(Decode(previousRelease,decoded,key)&&decoded.launchpadSpacingX==8&&decoded.launchpadSpacingY==8&&

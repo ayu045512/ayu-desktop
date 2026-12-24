@@ -446,11 +446,15 @@ int SnapRegression(unsigned scenario) {
     NativeClockWindow clockWindow(GetModuleHandleW(nullptr),[&](clock::Action action){
         if(action.type==clock::ActionType::Position)++positionActions;
     });
+    Stage("snap start clock");
     Check(clockWindow.Configure(clock::Style::Welfare,appearance)&&clockWindow.Start(),"clock snap regression source starts");
+    Stage("snap clock started");
     calendar::Preferences preferences;preferences.enabled=true;preferences.ActiveAppearance().material=calendar::Material::FrostedGlass;
     preferences.Active()->hasPosition=true;preferences.Active()->x=800;preferences.Active()->y=160;
     NativeCalendarWindow calendarWindow(GetModuleHandleW(nullptr),[](calendar::Action){},[]{});
+    Stage("snap start calendar");
     Check(calendarWindow.Configure(preferences)&&calendarWindow.Start(),"clock snap regression peer starts");
+    Stage("snap calendar started");
     RECT clockBounds{},calendarBounds{};
     GetWindowRect(clockWindow.Handle(),&clockBounds);GetWindowRect(calendarWindow.Handle(),&calendarBounds);
     if(scenario){
@@ -507,7 +511,7 @@ int SnapRegression(unsigned scenario) {
         SendMessageW(clockWindow.Handle(),WM_LBUTTONUP,0,MAKELPARAM(70,60));
         verify(positionActions==0,"a canceled clock drag cannot persist a position on button release");
     }
-    clockWindow.Stop();calendarWindow.Stop();PumpSnapMessages();
+    Stage("snap stop clock");clockWindow.Stop();Stage("snap stop calendar");calendarWindow.Stop();PumpSnapMessages();Stage("snap done");
     return failures?1:0;
 }
 }

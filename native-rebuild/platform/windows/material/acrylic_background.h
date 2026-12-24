@@ -21,15 +21,16 @@ inline constexpr UINT LumeAcrylicChangedMessage = WM_APP + 0x6b2;
 void SetCompatibleStudio(std::uint32_t scope,const LumeStudioSettings* style);
 void SetAcrylicSettings(std::uint32_t scope, const AcrylicSettings* settings);
 AcrylicSettings AcrylicSettingsFor(std::uint32_t scope);
+std::uint64_t AcrylicWallpaperRequestsForTest();
 void PaintAcrylic(WidgetCanvas& canvas, HWND window, std::uint32_t scope,
     WidgetRect bounds, float radius, const POINT* screenOrigin = nullptr, float innerRadius = 0,
     unsigned dpiOverride = 0, unsigned rasterLimit = 0);
 void ForgetAcrylicWindow(HWND window);
 void InvalidateAcrylicWallpaper();
 
-// Offscreen samples use their own wallpaper image independently of the desktop.
-struct AcrylicPreviewBackdrop;
-std::shared_ptr<const AcrylicPreviewBackdrop> PrepareAcrylicPreview(const WidgetBitmap& wallpaper);
-WidgetBitmap RenderAcrylicPreview(const AcrylicPreviewBackdrop&, std::uint32_t scope, RECT bounds, float radius);
+// Offscreen previews use the same translucent pane; the caller composites its illustrative scene.
+WidgetBitmap RenderTransparentLiquidPreview(std::uint32_t scope,unsigned width,unsigned height,float radius);
+WidgetBitmap RenderTransparentFrostedPreview(std::uint32_t scope,unsigned width,unsigned height,float radius);
+WidgetBitmap RenderTransparentAcrylicPreview(std::uint32_t scope,unsigned width,unsigned height,float radius);
 
 }

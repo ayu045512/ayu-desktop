@@ -1,9 +1,7 @@
 #include "platform/windows/dock/dock_desktop_layer.h"
-#include "platform/windows/control_center/tray_handoff.h"
 #include "platform/windows/lume_window_ids.h"
 #include "platform/windows/taskbar/foreground_windows.h"
 #include "platform/windows/widget_ui/desktop_level.h"
-#include "platform/windows/organizer/organizer_text.h"
 #include <dwmapi.h>
 #include <algorithm>
 #include <cwchar>
@@ -12,45 +10,6 @@
 namespace lume::platform::windows {
 namespace {
 thread_local std::vector<DockDesktopLayer*> watchers;
-bool TrayForeground(HWND window) {
-    if (!window) return false;
-    wchar_t name[96]{};
-    if (!GetClassNameW(window, name, ARRAYSIZE(name))) return false;
-    DWORD pid = 0, shellPid = 0;
-    const DWORD tid = GetWindowThreadProcessId(window, &pid);
-    if (pid == GetCurrentProcessId()) {
-        if (!wcscmp(name, L"QingyuTrayMenu117") || !wcscmp(name, L"LumeControlCenter") ||
-            !wcscmp(name, L"LumeControlCenterPassword")) return true;
-        if (!wcscmp(name, L"#32768") && tid) {
-            // TrackPopupMenuEx may put focus on the worker's system menu
-            // rather than its hidden owner. Do not exempt other popup menus.
-            BOOL ownerFound = FALSE;
-            EnumThreadWindows(tid, [](HWND candidate, LPARAM data) -> BOOL {
-                wchar_t type[40]{};
-                if (GetClassNameW(candidate, type, ARRAYSIZE(type)) && !wcscmp(type, L"QingyuTrayMenu117")) {
-                    *reinterpret_cast<BOOL*>(data) = TRUE;
-                    return FALSE;
-                }
-                return TRUE;
-            }, reinterpret_cast<LPARAM>(&ownerFound));
-            if (ownerFound) return true;
-        }
-    }
-    GetWindowThreadProcessId(GetShellWindow(), &shellPid);
-    if (!shellPid || pid != shellPid) return false;
-    constexpr const wchar_t* overflowClasses[] = {L"TopLevelWindowForOverflowXamlIsland", L"NotifyIconOverflowWindow"};
-    for (const auto* type : overflowClasses) {
-        if (!wcscmp(name, type)) return true;
-        if (!wcscmp(name, L"Shell_TrayWnd") || !wcscmp(name, L"Shell_SecondaryTrayWnd")) {
-            const HWND overflow = FindWindowW(type, nullptr);
-            DWORD cloak = 0;
-            if (overflow && IsWindowVisible(overflow) &&
-                (!SUCCEEDED(DwmGetWindowAttribute(overflow, DWMWA_CLOAKED, &cloak, sizeof(cloak))) || !cloak)) return true;
-        }
-    }
-    return false;
-}
-
 bool OwnOverlay(HWND window) {
     // Do not exempt the whole process: Lume's management/music window must
     // cover the Dock just like a browser or game. Only desktop surfaces and
@@ -106,8 +65,6 @@ bool FullscreenProtected(HWND bar,bool includeBalancedIdle=true) {
     return window_layer::enabled && ((includeBalancedIdle&&window_layer::balancedIdle) || window_layer::Protected(area,window_layer::ReadContext()));
 }
 using foreground_windows::VisibleApplication;
-using foreground_windows::VisibleBounds;
-using foreground_windows::FillsWorkArea;
 constexpr UINT Flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER;
 HWND NextVisible(HWND window) {
     for (window=GetWindow(window,GW_HWNDNEXT);window&&!IsWindowVisible(window);window=GetWindow(window,GW_HWNDNEXT)) {}
@@ -150,170 +107,7 @@ void DockDesktopLayer::Stop() {
     if (icons_) KillTimer(icons_, FallbackTimer);
     watchers.erase(std::remove(watchers.begin(), watchers.end(), this), watchers.end());
     icons_ = bar_ = nullptr;
-    pending_ = covered_ = fallback_ = summoned_ = taskbarMode_ = foregroundLayout_ = gameBlocked_ = keepDesktopDock_ = desktopOnlyDock_ = false;
-    gamePrograms_.clear();
-    classified_ = layoutApp_ = nullptr; classifiedPid_ = 0;
-    knownGame_ = compactShellActive_ = false;
-}
-void DockDesktopLayer::ConfigureTaskbar(bool enabled, const std::vector<std::string>& games) {
-    if (gamePrograms_ != games) {
-        gamePrograms_ = games;
-        classified_ = nullptr; classifiedPid_ = 0;
-    }
-    if (taskbarMode_ == enabled) return;
-    taskbarMode_ = enabled;
-    const bool bypass = enabled || (summoned_ && summonFullscreenBypass_);
-    if (icons_) window_layer::SetFullscreenBypass(icons_, bypass);
-    if (bar_) window_layer::SetFullscreenBypass(bar_, bypass);
-}
-bool DockDesktopLayer::UpdateForegroundLayout() {
-    compactShellActive_=false;
-    const auto reset = [this] { gameBlocked_ = false; layoutApp_ = nullptr; return foregroundLayout_ = false; };
-    if (!taskbarMode_) return reset();
-    const auto context = window_layer::ReadContext();
-    const HWND foreground = context.foreground;
-    const bool dockInput = foreground && (foreground==icons_ || foreground==bar_);
-    const bool trayInput = foreground && (TrayForeground(foreground) || control_center::tray_handoff::Active(foreground));
-    if (!foreground || dockInput || trayInput) {
-        // A missing foreground after a fullscreen window vanished is desktop recovery,
-        // not evidence that a stale shell fullscreen hint still protects a game.
-        if (!foreground&&!VisibleApplication(layoutApp_)) return reset();
-        const auto monitor=MonitorFromWindow(bar_,MONITOR_DEFAULTTONULL);
-        MONITORINFO info{sizeof(info)};
-        if (!monitor || !GetMonitorInfoW(monitor,&info)) return foregroundLayout_;
-        if (context.allDisplays || context.exclusive ||
-            std::any_of(context.fullscreen.begin(),context.fullscreen.end(),[&](const RECT& display){
-                return window_layer::Intersects(display,info.rcMonitor);
-            })) {
-            gameBlocked_=true;layoutApp_=nullptr;return foregroundLayout_=false;
-        }
-        if (Blocked()) return false;
-        const auto bounds=VisibleApplication(layoutApp_)?VisibleBounds(layoutApp_):RECT{};
-        const HWND host=desktop_level::Host();
-        const bool valid=!IsRectEmpty(&bounds)&&MonitorFromWindow(layoutApp_,MONITOR_DEFAULTTONULL)==monitor&&
-            (!host||!desktop_level::Above(host,layoutApp_))&&
-            (IsZoomed(layoutApp_)||FillsWorkArea(layoutApp_,bounds,info.rcWork))&&
-            !foreground_windows::TrueFullscreen(layoutApp_,bounds,info.rcMonitor);
-        if (valid) {
-            if (foreground_windows::BackgroundMaximized(monitor,info,foreground,nullptr,layoutApp_,true,false)) {
-                gameBlocked_=true;layoutApp_=nullptr;return foregroundLayout_=false;
-            }
-            return foregroundLayout_=true;
-        }
-        if (!foreground) return reset();
-        layoutApp_=foreground_windows::BackgroundMaximized(monitor,info,foreground,[](HWND window){
-            return OwnOverlay(window)||TrayForeground(window);
-        },host);
-        return foregroundLayout_=layoutApp_!=nullptr;
-    }
-    if (foreground_windows::IsCaptureOverlay(foreground)) return foregroundLayout_;
-    if ((compactShellIdentity_ ? compactShellIdentity_ : foreground_windows::CompactShellForeground)(foreground)) {
-        // A verified switcher/Search cameo does not own the app's work area.
-        // Keep only an already presented compact strip for an ordinary,
-        // still-visible maximized app; don't resurrect it over a game.
-        if (Blocked()) return false;
-        if (!foregroundLayout_ || !VisibleApplication(layoutApp_) ||
-            !IsWindowVisible(icons_) || !IsWindowVisible(bar_)) return reset();
-        const auto monitor=MonitorFromWindow(bar_,MONITOR_DEFAULTTONULL);
-        MONITORINFO info{sizeof(info)};
-        if (!monitor || !GetMonitorInfoW(monitor,&info) ||
-            MonitorFromWindow(layoutApp_,MONITOR_DEFAULTTONULL)!=monitor) return reset();
-        const auto bounds=VisibleBounds(layoutApp_);
-        if ((!IsZoomed(layoutApp_) && !FillsWorkArea(layoutApp_,bounds,info.rcWork)) ||
-            foreground_windows::TrueFullscreen(layoutApp_,bounds,info.rcMonitor)) return reset();
-        // If a game really arrived above the prior app during this focus
-        // transfer, hide now. Background windows covered by the prior app
-        // don't acquire protection simply because the switcher opened.
-        if (foreground_windows::BackgroundMaximized(monitor,info,foreground,nullptr,layoutApp_,true,false)) {
-            gameBlocked_=true;layoutApp_=nullptr;
-            return foregroundLayout_=false;
-        }
-        compactShellActive_=true;
-        return true;
-    }
-    if (!IsWindowVisible(foreground) || IsIconic(foreground) ||
-        desktop_level::IsDesktopForegroundWindow(foreground, desktop_level::Host())) return reset();
-    DWORD cloaked = 0;
-    if (SUCCEEDED(DwmGetWindowAttribute(foreground, DWMWA_CLOAKED, &cloaked, sizeof(cloaked))) && cloaked)
-        return reset();
-    wchar_t foregroundClass[96]{};
-    GetClassNameW(foreground, foregroundClass, ARRAYSIZE(foregroundClass));
-    DWORD pid = 0, shellPid = 0;
-    GetWindowThreadProcessId(foreground, &pid);
-    GetWindowThreadProcessId(GetShellWindow(), &shellPid);
-    if (window_layer::ShellDesktop(foreground) ||
-        (shellPid && shellPid == pid && shell_surface::ExplorerSurfaceClass(foregroundClass))) return reset();
-    // A Dock-owned transient popup leaves the underlying app's policy intact.
-    if (OwnOverlay(foreground)) {
-        if (foregroundLayout_ && !VisibleApplication(layoutApp_)) return reset();
-        return foregroundLayout_;
-    }
-    if (classified_ != foreground || classifiedPid_ != pid) {
-        classified_ = foreground;
-        classifiedPid_ = pid;
-        knownGame_ = !wcscmp(foregroundClass, L"UnityWndClass") || !wcscmp(foregroundClass, L"UnrealWindow") ||
-                     !wcscmp(foregroundClass, L"UnrealWindowNative") || !wcscmp(foregroundClass, L"SDL_app") ||
-                     !wcscmp(foregroundClass, L"GLFW30");
-        if (const HANDLE process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid)) {
-            std::wstring image(32768, L'\0');
-            DWORD size = static_cast<DWORD>(image.size());
-            if (QueryFullProcessImageNameW(process, 0, image.data(), &size)) {
-                image.resize(size);
-                const auto path = OrganizerPathKey(OrganizerUtf8(image));
-                const auto separator = path.rfind('\\');
-                const auto file = path.substr(separator == std::string::npos ? 0 : separator + 1);
-                knownGame_ = knownGame_ || std::find(gamePrograms_.begin(), gamePrograms_.end(), path) != gamePrograms_.end() ||
-                    path.find("\\steamapps\\common\\") != std::string::npos ||
-                    path.find("\\xboxgames\\") != std::string::npos ||
-                    path.find("\\riot games\\") != std::string::npos ||
-                    (file != "epicgameslauncher.exe" && path.find("\\epic games\\") != std::string::npos &&
-                        (path.find("\\binaries\\win64\\") != std::string::npos || path.find("\\fortnite\\") != std::string::npos)) ||
-                    file == "robloxplayerbeta.exe";
-            }
-            CloseHandle(process);
-        }
-    }
-    // No Dock overlay may obscure any real fullscreen application (including
-    // standalone players), and recognized games stay protected while windowed.
-    const auto monitor = MonitorFromWindow(bar_, MONITOR_DEFAULTTONEAREST);
-    MONITORINFO info{sizeof(info)};
-    const bool haveMonitor = GetMonitorInfoW(monitor, &info) != FALSE;
-    RECT bounds = context.foregroundBounds;
-    if (IsRectEmpty(&bounds) &&
-        (FAILED(DwmGetWindowAttribute(foreground, DWMWA_EXTENDED_FRAME_BOUNDS, &bounds, sizeof(bounds))) ||
-         IsRectEmpty(&bounds))) GetWindowRect(foreground, &bounds);
-    const auto activeMonitor = MonitorFromWindow(foreground, MONITOR_DEFAULTTONEAREST);
-    gameBlocked_ = context.allDisplays || context.exclusive ||
-        std::any_of(context.fullscreen.begin(), context.fullscreen.end(), [&](const RECT& display) {
-            return !haveMonitor || window_layer::Intersects(display, info.rcMonitor);
-        }) ||
-        (knownGame_ && (!haveMonitor || IsRectEmpty(&bounds) || window_layer::Intersects(bounds, info.rcMonitor)));
-    if (gameBlocked_ || !haveMonitor) {
-        layoutApp_ = nullptr;
-        return foregroundLayout_ = false;
-    }
-    if (activeMonitor == monitor && !IsRectEmpty(&bounds) &&
-        (IsZoomed(foreground) || FillsWorkArea(foreground,bounds,info.rcWork)))
-        layoutApp_ = foreground;
-    else {
-        // Small tool/document windows do not undo the larger window's Dock
-        // layout. Look for the uppermost maximized app still visible here.
-        layoutApp_ = foreground_windows::BackgroundMaximized(monitor,info,foreground,[](HWND window){
-            return OwnOverlay(window)||TrayForeground(window);
-        });
-    }
-    return foregroundLayout_ = layoutApp_ != nullptr;
-}
-bool DockDesktopLayer::ReservedAreaClear(const RECT& strip) const {
-    // Do not raise the new bar ahead of Explorer moving the maximized
-    // content. A custom window that ignores work-area changes must never
-    // end up obscured by the Dock either.
-    const auto context = window_layer::ReadContext();
-    if (!VisibleApplication(layoutApp_)) return true;
-    RECT content = context.foreground == layoutApp_ ? context.foregroundBounds : RECT{};
-    if (IsRectEmpty(&content)) content=VisibleBounds(layoutApp_);
-    RECT overlap{};
-    return IsRectEmpty(&content) || !IntersectRect(&overlap, &content, &strip) || overlap.bottom - overlap.top <= 2;
+    pending_ = covered_ = fallback_ = summoned_ = keepDesktopDock_ = desktopOnlyDock_ = false;
 }
 void DockDesktopLayer::Request() {
     if (!pending_ && icons_ && (covered_ || IsWindowVisible(icons_) || IsWindowVisible(bar_) || window_layer::WantsDesktop(icons_)))
@@ -324,10 +118,8 @@ void CALLBACK DockDesktopLayer::Event(HWINEVENTHOOK hook, DWORD event, HWND wind
     if (event >= EVENT_OBJECT_CREATE) {
         if (object != OBJID_WINDOW || child != CHILDID_SELF) return;
         // F11/borderless transitions can change the same foreground HWND's
-        // bounds without a focus or reorder event. Still watch the exact
-        // background app that currently justifies the compact layout.
-        if (event == EVENT_OBJECT_LOCATIONCHANGE && window != GetForegroundWindow() &&
-            std::none_of(watchers.begin(),watchers.end(),[window](const auto* watcher){return watcher->layoutApp_==window;})) return;
+        // bounds without a focus or reorder event.
+        if (event == EVENT_OBJECT_LOCATIONCHANGE && window != GetForegroundWindow()) return;
         if (IsWindow(window) && window != GetDesktopWindow() && GetAncestor(window, GA_ROOT) != window) return;
         if (OwnOverlay(window)) return;  // our own placements cannot feed back
     } else if (event == EVENT_SYSTEM_FOREGROUND && window && OwnOverlay(window)) {
@@ -359,10 +151,7 @@ void DockDesktopLayer::Place() {
     if (Blocked()) {
         summoned_ = summonFullscreenBypass_ = false;
         covered_ = true;
-        // Some fullscreen implementations do not report their final bounds.
-        // Recover promptly even if both foreground/location events are lost.
-        if (gameBlocked_) SetTimer(icons_, FallbackTimer, 240, nullptr);
-        else KillTimer(icons_, FallbackTimer);
+        KillTimer(icons_, FallbackTimer);
         for (const HWND window : {icons_, bar_}) {
             if (!IsWindowVisible(window)) continue;
             desktop_level::PlacementScope placement(window);
@@ -370,42 +159,7 @@ void DockDesktopLayer::Place() {
         }
         return;
     }
-    if (summoned_ && !foregroundLayout_ && !summonFullscreenBypass_ && FullscreenProtected(bar_)) summoned_ = false;
-    if (!keepDesktopDock_ && foregroundLayout_ && compactReady_) {
-        covered_ = false;
-        const HWND foreground = GetForegroundWindow();
-        if (compactShellActive_) return; // hold the slot without raising over the switcher/Search
-        if (control_center::tray_handoff::Active(foreground)) {
-            SetTimer(icons_, FallbackTimer, 180, nullptr);
-            // Preserve the existing compact strip slot. Raising it to
-            // HWND_TOPMOST can cover the app's just-opened context menu.
-            for (const HWND window : {bar_,icons_}) {
-                if (!IsWindowVisible(window) && !IsIconic(window))
-                    SetWindowPos(window,nullptr,0,0,0,0,Flags|SWP_NOZORDER|SWP_SHOWWINDOW);
-            }
-            return;
-        }
-        if (fallback_) SetTimer(icons_, FallbackTimer, 1500, nullptr);
-        else KillTimer(icons_, FallbackTimer);
-        const auto topmost = [](HWND window) { return (GetWindowLongPtrW(window, GWL_EXSTYLE) & WS_EX_TOPMOST) != 0; };
-        if (!IsWindowVisible(icons_) || !IsWindowVisible(bar_) || IsIconic(icons_) || IsIconic(bar_) ||
-            !topmost(icons_) || !topmost(bar_) || !desktop_level::Above(icons_,bar_) ||
-            (foreground && !OwnOverlay(foreground) && !TrayForeground(foreground) &&
-             topmost(foreground) && !desktop_level::Above(icons_, foreground))) {
-            for (const HWND window : {bar_, icons_}) if (IsIconic(window)) ShowWindow(window, SW_SHOWNOACTIVATE);
-            desktop_level::PlacementPairScope pairPlacement(bar_,icons_);
-            auto placement=BeginDeferWindowPos(2);
-            if (placement) placement=DeferWindowPos(placement,bar_,HWND_TOPMOST,0,0,0,0,Flags|SWP_SHOWWINDOW);
-            if (placement) placement=DeferWindowPos(placement,icons_,HWND_TOPMOST,0,0,0,0,Flags|SWP_SHOWWINDOW);
-            if (!placement || !EndDeferWindowPos(placement)) {
-                // Retry on the next sample rather than revealing half a pair.
-                SetTimer(icons_,FallbackTimer,25,nullptr);
-                return;
-            }
-            desktop_level::KeepOwnedGlassBelow(bar_);
-        }
-        return;
-    }
+    if (summoned_ && !summonFullscreenBypass_ && FullscreenProtected(bar_)) summoned_ = false;
     if (summoned_) {
         covered_ = false;
         KillTimer(icons_, FallbackTimer);
@@ -416,7 +170,7 @@ void DockDesktopLayer::Place() {
         desktop_level::KeepOwnedGlassBelow(bar_);
         return;
     }
-    if(window_layer::balancedIdle && !taskbarMode_ && !keepDesktopDock_) {
+    if(window_layer::balancedIdle && !keepDesktopDock_) {
         // The shared foreground watcher resumes every display. An invisible
         // Dock needs neither its own recovery timer nor a desktop Z-order scan.
         KillTimer(icons_,FallbackTimer);
@@ -430,30 +184,21 @@ void DockDesktopLayer::Place() {
     // application ceiling and visibility are restored as the same pair below.
     if (desktop_level::DesktopForeground() && !window_layer::Suppressed(icons_) && IsIconic(bar_))
         ShowWindow(bar_, SW_SHOWNOACTIVATE);
-    if (const bool covered = !taskbarMode_ && FullscreenProtected(bar_,!keepDesktopDock_); covered != covered_) {
+    if (const bool covered = FullscreenProtected(bar_,!keepDesktopDock_); covered != covered_) {
         covered_ = covered;
         // Recheck while protected so a missed foreground event cannot leave it hidden.
         if (covered_) SetTimer(icons_, FallbackTimer, 700, nullptr);
         else if (fallback_) SetTimer(icons_, FallbackTimer, 1500, nullptr);
         else KillTimer(icons_, FallbackTimer);
     }
-    const bool compactDesktopPath=taskbarMode_&&!foregroundLayout_;
-    const auto foreground = (keepDesktopDock_||compactDesktopPath) ? window_layer::ReadContext().foreground : nullptr;
-    const HWND verifiedHost=compactDesktopPath?desktop_level::ForegroundIconHost(foreground,nullptr):nullptr;
-    const HWND host=verifiedHost?verifiedHost:desktop_level::Host();
-    const auto actualDesktop=[host]{
-        const auto active=window_layer::ReadContext().foreground;
-        return host && desktop_level::ForegroundIconHost(active,nullptr)==host &&
-            desktop_level::IsDesktopForegroundWindow(active,host);
-    };
-    const bool compactDesktop=verifiedHost&&actualDesktop();
+    const auto foreground = keepDesktopDock_?window_layer::ReadContext().foreground:nullptr;
+    const HWND host=desktop_level::Host();
     // A desktop interaction can leave the shared Win+D latch set while an
     // ordinary window has already taken focus. Its actual ceiling wins.
-    const bool desktopForeground = compactDesktop || (desktop_level::DesktopForeground(host) &&
+    const bool desktopForeground = desktop_level::DesktopForeground(host) &&
         (!foreground || desktop_level::IsDesktopForegroundWindow(foreground, host) || OwnOverlay(foreground) ||
-         !VisibleApplication(foreground)));
-    const HWND ceiling=covered_?nullptr:compactDesktop?desktop_level::ApplicationCeiling(host,true):
-        ApplicationCeiling(host,desktopForeground);
+         !VisibleApplication(foreground));
+    const HWND ceiling=covered_?nullptr:ApplicationCeiling(host,desktopForeground);
     // Explorer destroys many child/IME HWNDs while navigating. A queued
     // destroy event no longer tells us whether its HWND was a top-level app.
     // Reconcile real changes, but never move an already-correct Dock pair:
@@ -522,46 +267,24 @@ void DockDesktopLayer::Place() {
         // such a window (a system overlay right above the desktop), and the
         // refused call would leave the Dock hidden. Retry against the desktop
         // host, then show it without a z-order request.
-        if (compactDesktop) SetWindowPos(icons_,anchor,0,0,0,0,flags);
-        else desktop_level::RequestPlacement(icons_,anchor,flags,host);
+        desktop_level::RequestPlacement(icons_,anchor,flags,host);
     }
     {
         desktop_level::PlacementScope placement(bar_);
         SetWindowPos(bar_, icons_, 0, 0, 0, 0, Flags | SWP_SHOWWINDOW);
     }
-    // Explorer can report a successful foreign-anchor insertion while both
-    // surfaces still sit behind WorkerW. On a verified compact-mode desktop,
-    // try the shared same-thread sibling; don't hide or use a higher ceiling.
-    if (compactDesktop && !desktop_level::Above(bar_,host)) {
-        if (const HWND sibling=desktop_level::desktopPlacementAnchor.AboveHost(host);
-            sibling && actualDesktop()) {
-            const HWND currentCeiling=desktop_level::ApplicationCeiling(host,true);
-            if (desktop_level::Above(sibling,host) &&
-                (!currentCeiling || desktop_level::Above(currentCeiling,sibling))) {
-                {
-                    desktop_level::PlacementScope placement(icons_);
-                    SetWindowPos(icons_,sibling,0,0,0,0,Flags|SWP_SHOWWINDOW);
-                }
-                if (desktop_level::Above(icons_,host)) {
-                    desktop_level::PlacementScope placement(bar_);
-                    SetWindowPos(bar_,icons_,0,0,0,0,Flags|SWP_SHOWWINDOW);
-                }
-            }
-        }
-    }
     desktop_level::KeepOwnedGlassBelow(bar_);
 }
 bool DockDesktopLayer::Summon(bool allowFullscreen) {
     if (!icons_ || !bar_ || desktopOnlyDock_) return false;
-    UpdateForegroundLayout();
     if (Blocked()) { Place(); return false; }
     if (allowFullscreen) {
         if (!window_layer::SetFullscreenBypass(icons_, true)) return false;
         if (!window_layer::SetFullscreenBypass(bar_, true)) {
-            window_layer::SetFullscreenBypass(icons_, taskbarMode_);
+            window_layer::SetFullscreenBypass(icons_, false);
             return false;
         }
-    } else if (!foregroundLayout_ && FullscreenProtected(bar_)) {
+    } else if (FullscreenProtected(bar_)) {
         return false;
     }
     summonFullscreenBypass_ = allowFullscreen;
@@ -580,8 +303,8 @@ bool DockDesktopLayer::Summon(bool allowFullscreen) {
 void DockDesktopLayer::Restore() {
     summoned_ = false;
     if (summonFullscreenBypass_) {
-        if (bar_) window_layer::SetFullscreenBypass(bar_, taskbarMode_);
-        if (icons_) window_layer::SetFullscreenBypass(icons_, taskbarMode_);
+        if (bar_) window_layer::SetFullscreenBypass(bar_, false);
+        if (icons_) window_layer::SetFullscreenBypass(icons_, false);
         summonFullscreenBypass_ = false;
     }
     Place();

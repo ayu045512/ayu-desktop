@@ -44,13 +44,9 @@ constexpr UINT_PTR PreviewLeaveTimer = 0x7c4;
 constexpr UINT_PTR PreviewCloseTimer = 0x7c5;
 constexpr UINT FrameMessage = WM_APP + 0x7c1;
 constexpr UINT PaintMessage = WM_APP + 0x7c3;
-constexpr UINT AppBarCallback = WM_APP + 0x7c4, ReservationMessage = WM_APP + 0x7c5;
-constexpr UINT AppBarMovedMessage = WM_APP + 0x7c6;
-constexpr int CompactDips = 44;
 constexpr UINT_PTR NativeTaskbarWatch = 0x7c6;
 constexpr UINT NativeTaskbarPollMs = 150;
-constexpr UINT_PTR CompactRecoveryTimer = 0x7c9;
-constexpr UINT CompactRecoveryPollMs = 25, CompactClearMs = 90;
+constexpr UINT ExplorerRestackMessage=WM_APP+0x7c5;
 bool NativeTaskbarUnlocked() {
     // Windows 10's real, resizable taskbar owns this switch. The current
     // Windows 11 taskbar has no unlock mode and may retain an upgraded value.
@@ -323,7 +319,6 @@ struct DockWindow::Impl {
     float pointerX = -1e9f, pointerY = -1e9f;
     POINT handoffCursor{};
     bool stationaryHoverBlocked = false, resetOnReveal = false;
-    HWND lastCompactApplication = nullptr;
     std::size_t hover = None, pressed = None, dragged = None, dropSlot = 0;
     HWND organizerDrop = nullptr;
     POINT pressPoint{};
@@ -363,30 +358,9 @@ struct DockWindow::Impl {
     LumeMaterialParameters lastMaterial{};
     FrameClock clock;
     DockDesktopLayer desktopLayer;
-    bool foregroundStrip = false;
-    bool appBarRegistered = false, reservationDirty = false, reservationPending = false, appBarMovePending = false;
-    RECT reservation{}, reservationMonitor{}, lastNotifiedAppBar{};
-    UINT reservationDpi = 0;
-    float compactDepth = BarHeight;
-    bool taskbarUnlocked = false, taskbarWatchRunning = false;
-    HWND lastForeground = nullptr;
-    RECT lastActiveBounds{};
-    bool lastZoomed = false;
-    ULONGLONG retryCompactAt = 0, relaxAt = 0;
-    bool compactReady = false, compactRecovering = false, compactRecoveryTimerArmed = false;
-    ULONGLONG compactClearSince = 0, compactUnsafeSince = 0;
+    bool taskbarUnlocked = false, taskbarWatchRunning = false, explorerRestackPending=false;
     ULONGLONG lastActivatedAt=0;
     std::string lastActivatedKey;
-    bool CheckForegroundChange() {
-        if (!visible || taskbarUnlocked || !look.taskbarForeground || dragged != None || pressed != None) return false;
-        const HWND active = GetForegroundWindow();
-        RECT frame{};
-        if (active) GetWindowRect(active,&frame);
-        const bool zoomed = active && IsZoomed(active);
-        const bool changed = active != lastForeground || zoomed != lastZoomed || !EqualRect(&lastActiveBounds,&frame);
-        lastForeground = active; lastActiveBounds = frame; lastZoomed = zoomed;
-        return changed || (relaxAt && GetTickCount64()>=relaxAt) || (retryCompactAt && GetTickCount64() >= retryCompactAt);
-    }
     OrganizerDropTarget dropTarget;
     Impl(HINSTANCE i, DockWindowPorts p) : instance(i), ports(std::move(p)) {}
     ~Impl() { Stop(); }
@@ -518,9 +492,7 @@ struct DockWindow::Impl {
         return result;
     }
     float Spacing() const {
-        // The compact strip scales the native layout to 44 DIPs; expose real compact DIPs.
-        return foregroundStrip ? static_cast<float>(look.compactIconSpacing) * BarHeight / static_cast<float>(CompactDips) :
-                                 static_cast<float>(look.iconSpacing);
+        return static_cast<float>(look.iconSpacing);
     }
     float RestWidth() const { return Width(items, Spacing()); }
     float GapWidth() const { return gap.value * (IconSize + Spacing()); }
@@ -601,120 +573,6 @@ struct DockWindow::Impl {
         UINT x = 96, y = 96;
         return SUCCEEDED(GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &x, &y)) && x ? x : 96;
     }
-    UINT_PTR AppBar(DWORD message, APPBARDATA& data) {
-        return ports.appBarMessage ? ports.appBarMessage(message, data) : SHAppBarMessage(message, &data);
-    }
-    void StopCompactRecoveryPoll() {
-        if (compactRecoveryTimerArmed && icons) KillTimer(icons, CompactRecoveryTimer);
-        compactRecoveryTimerArmed = false;
-    }
-    void StartCompactRecoveryPoll() {
-        if (!compactRecoveryTimerArmed && icons)
-            compactRecoveryTimerArmed = SetTimer(icons, CompactRecoveryTimer, CompactRecoveryPollMs, nullptr) != 0;
-    }
-    void EndCompactRecovery() {
-        StopCompactRecoveryPoll();
-        compactRecovering = false;
-        compactClearSince = compactUnsafeSince = 0;
-    }
-    bool SetCompactReadiness(bool clear, bool stableReservation) {
-        const auto now=GetTickCount64();
-        if (!stableReservation) EndCompactRecovery();
-        else if (!clear) {
-            compactClearSince = 0;
-            if (compactReady && visible) {
-                HidePreview();
-                compactRecovering = true;
-                compactUnsafeSince = now;
-                StartCompactRecoveryPoll();
-            }
-            if (compactRecovering) {
-                if (!compactUnsafeSince) compactUnsafeSince = now;
-                // App ignores reservation: demote, then use normal slow retry.
-                if (now-compactUnsafeSince>=500) StopCompactRecoveryPoll();
-            }
-        } else if (compactRecovering) {
-            compactUnsafeSince=0;
-            if (!compactClearSince) compactClearSince = now;
-            if (now - compactClearSince >= CompactClearMs) EndCompactRecovery();
-            else StartCompactRecoveryPoll();
-        }
-        compactReady = clear && !compactRecovering;
-        desktopLayer.CompactReady(compactReady);
-        return compactReady;
-    }
-    void ReleaseReservation(bool explorerRestart = false) {
-        EndCompactRecovery();
-        compactReady = false;
-        const bool registered = std::exchange(appBarRegistered, false);
-        reservation = reservationMonitor = lastNotifiedAppBar = {};
-        reservationDpi = 0;
-        reservationDirty = false;
-        if (registered && bar && !explorerRestart) {
-            APPBARDATA data{};
-            data.cbSize = sizeof(data); data.hWnd = bar;
-            AppBar(ABM_REMOVE, data);
-        }
-    }
-    void QueueReservation(bool invalidated = false) {
-        if (invalidated) ReleaseReservation(true);
-        reservationDirty = true;
-        if (icons && !reservationPending)
-            reservationPending = PostMessageW(icons, ReservationMessage, 0, 0) != FALSE;
-    }
-    bool ReserveWorkArea() {
-        const auto monitor = TargetMonitor();
-        MONITORINFO info{sizeof(info)};
-        if (!GetMonitorInfoW(monitor, &info)) { ReleaseReservation(); return false; }
-        const UINT screenDpi = MonitorDpi(monitor);
-        const int thickness = std::max(1, MulDiv(CompactDips, static_cast<int>(screenDpi), 96));
-        if (appBarRegistered && !reservationDirty && reservationDpi == screenDpi &&
-            EqualRect(&reservationMonitor, &info.rcMonitor) && !IsRectEmpty(&reservation)) return true;
-        APPBARDATA data{};
-        data.cbSize = sizeof(data); data.hWnd = bar;
-        data.uCallbackMessage = AppBarCallback; data.uEdge = ABE_BOTTOM;
-        if (!appBarRegistered) {
-            if (!AppBar(ABM_NEW, data)) return false;
-            appBarRegistered = true;
-        }
-        // Query against the whole monitor, not rcWork: our own old reservation
-        // is already subtracted from rcWork and would push the strip up on every refresh.
-        data.uEdge = ABE_BOTTOM;
-        data.rc = info.rcMonitor;
-        if (!AppBar(ABM_QUERYPOS, data)) { ReleaseReservation(); return false; }
-        data.uEdge = ABE_BOTTOM;
-        APPBARDATA taskbar{};
-        taskbar.cbSize = sizeof(taskbar);
-        const bool autoHide = (AppBar(ABM_GETSTATE,taskbar) & ABS_AUTOHIDE) != 0;
-        const bool taskbarPosition = AppBar(ABM_GETTASKBARPOS,taskbar) != 0;
-        // Some Explorer paths return the entire monitor during a taskbar
-        // handoff. Its independently reported edge and the first work area
-        // put a hard floor above the native taskbar. Do not use our own
-        // already reserved work-area boundary on subsequent negotiations.
-        LONG bottomLimit = IsRectEmpty(&reservation) ? info.rcWork.bottom : info.rcMonitor.bottom;
-        if (!autoHide && taskbarPosition && taskbar.uEdge == ABE_BOTTOM &&
-            taskbar.rc.left < info.rcMonitor.right && taskbar.rc.right > info.rcMonitor.left &&
-            taskbar.rc.top >= info.rcMonitor.top && taskbar.rc.top < info.rcMonitor.bottom &&
-            taskbar.rc.bottom >= info.rcMonitor.bottom - 2)
-            bottomLimit = std::min(bottomLimit,taskbar.rc.top);
-        data.rc.bottom = std::min(data.rc.bottom,bottomLimit);
-        data.rc.left = std::max(data.rc.left,info.rcWork.left);
-        data.rc.right = std::min(data.rc.right,info.rcWork.right);
-        if (data.rc.bottom - data.rc.top < thickness || data.rc.left >= data.rc.right) {
-            ReleaseReservation(); return false;
-        }
-        data.rc.top = data.rc.bottom - thickness;
-        const bool reposition = !EqualRect(&reservation, &data.rc);
-        if (reposition && (!AppBar(ABM_SETPOS, data) || data.rc.bottom > bottomLimit)) {
-            ReleaseReservation(); return false;
-        }
-        if (IsRectEmpty(&data.rc)) { ReleaseReservation(); return false; }
-        reservation = data.rc;
-        reservationMonitor = info.rcMonitor;
-        reservationDpi = screenDpi;
-        reservationDirty = false;
-        return true;
-    }
     // Drop old geometry/hover springs and preview surfaces on an actual
     // taskbar handoff, not on ordinary refresh or an intentional drag.
     bool ResetForHandoff() {
@@ -732,20 +590,10 @@ struct DockWindow::Impl {
         if(pressed==None&&dragged==None&&cursor.x==handoffCursor.x&&cursor.y==handoffCursor.y)return true;
         stationaryHoverBlocked=false;return false;
     }
-    bool CompactApplicationEnded(HWND app) const {
-        if(!app)return false;
-        if(!IsWindow(app)||!IsWindowVisible(app)||IsIconic(app))return true;
-        if(IsZoomed(app))return false;
-        MONITORINFO info{sizeof(info)};
-        const auto monitor=MonitorFromWindow(app,MONITOR_DEFAULTTONULL);
-        const auto bounds=foreground_windows::VisibleBounds(app);
-        return monitor&&GetMonitorInfoW(monitor,&info)&&!IsRectEmpty(&bounds)&&
-            !foreground_windows::FillsWorkArea(app,bounds,info.rcWork);
-    }
     bool UpdateNativeTaskbarLock() {
         const auto owner=taskbar::dockOwner.load();
         const bool fullscreen=look.followTaskbarOwner&&owner==taskbar::DockOwner::Fullscreen;
-        const bool unlocked = look.followTaskbarOwner ? fullscreen||owner==taskbar::DockOwner::Windows||owner==taskbar::DockOwner::PreparingDock : look.hideWhenNativeTaskbarUnlocked &&
+        const bool unlocked = look.followTaskbarOwner ? taskbar::NativeOnly(taskbar::maximizedTaskbarMode.load())||fullscreen||owner==taskbar::DockOwner::Windows||owner==taskbar::DockOwner::PreparingDock : look.hideWhenNativeTaskbarUnlocked &&
             (taskbar::editionUnlocked.load() ||
              (!taskbar::editionLocked.load() &&
               (ports.nativeTaskbarUnlocked ? ports.nativeTaskbarUnlocked() : NativeTaskbarUnlocked())));
@@ -762,43 +610,9 @@ struct DockWindow::Impl {
                 if(IsWindowVisible(part))SetWindowPos(part,nullptr,0,0,0,0,
                     SWP_NOMOVE|SWP_NOSIZE|SWP_NOZORDER|SWP_NOACTIVATE|SWP_HIDEWINDOW);
             }
-            retryCompactAt = 0;
-            ReleaseReservation();
             if (ports.dismissLaunchpad) ports.dismissLaunchpad();
         }
         return true;
-    }
-    bool UpdateTaskbarGeometry() {
-        const RECT previous = reservation;
-        const HWND prior=lastCompactApplication?lastCompactApplication:desktopLayer.LayoutApplication();
-        const bool wants = desktopLayer.UpdateForegroundLayout() && !taskbarUnlocked && look.edge == dock::Edge::Bottom;
-        if(wants&&desktopLayer.LayoutApplication())lastCompactApplication=desktopLayer.LayoutApplication();
-        // A foreground change can briefly yield no active HWND. Do not
-        // release/recreate the AppBar for each intermediate desktop frame.
-        // Locks, fullscreen and games must still hide synchronously.
-        if(foregroundStrip&&!wants&&!desktopLayer.Blocked()&&look.edge==dock::Edge::Bottom&&
-           look.taskbarForeground&&taskbarWatchRunning&&!ports.nativeTaskbarUnlocked&&!CompactApplicationEnded(prior)){
-            const auto now=GetTickCount64();
-            if(!relaxAt)relaxAt=now+160;
-            if(now<relaxAt){
-                desktopLayer.HoldCompact();
-                return false;
-            }
-        }
-        relaxAt=0;
-        const bool foreground = wants && (!look.reserveCompactWorkArea || ReserveWorkArea());
-        if (!foreground || !look.reserveCompactWorkArea) ReleaseReservation();
-        const bool changed = foregroundStrip != foreground || !EqualRect(&previous, &reservation);
-        // Never cover app content. Only a previously lifted strip that lost
-        // clearance at the same reservation needs a short stable-clear interval.
-        const bool clear = foreground && (IsRectEmpty(&reservation) || desktopLayer.ReservedAreaClear(reservation));
-        const bool ready = SetCompactReadiness(clear, foreground && !changed && !IsRectEmpty(&reservation));
-        // Explorer registration/first reflow still use the existing retry.
-        // Recovery samples separately at 25ms, not this slower cadence.
-        retryCompactAt = wants && !ready && !compactRecoveryTimerArmed ? GetTickCount64() + (foreground ? (compactRecovering&&clear?CompactClearMs:400) : 1200) : 0;
-        foregroundStrip = foreground;
-        if(!foreground)lastCompactApplication=nullptr;
-        return changed;
     }
     bool Position() {
         const auto monitor = TargetMonitor();
@@ -806,10 +620,13 @@ struct DockWindow::Impl {
         info.cbSize = sizeof(info);
         if (!GetMonitorInfoW(monitor, &info)) return false;
         monitorDpi = MonitorDpi(monitor);
+        // A fixture may inject a display inventory that does not physically exist.
+        // The real app always reads Explorer/Windows work areas directly.
+        if(look.verificationMonitorGeometry&&look.monitor){info.rcMonitor=look.monitor->bounds;info.rcWork=look.monitor->work;}
         // In native mode the original Windows work area remains reserved to
         // keep maximized windows/desktop positions stable. The hidden tray's
         // edge must not raise the large Dock by its 40 pixels.
-        if(look.nativeHandoff&&!foregroundStrip){
+        if(look.nativeHandoff){
             switch(look.edge){
             case dock::Edge::Bottom:info.rcWork.bottom=info.rcMonitor.bottom;break;
             case dock::Edge::Top:info.rcWork.top=info.rcMonitor.top;break;
@@ -817,37 +634,28 @@ struct DockWindow::Impl {
             case dock::Edge::Right:info.rcWork.right=info.rcMonitor.right;break;
             }
         }
-        const bool reserved = foregroundStrip && !IsRectEmpty(&reservation);
-        if (reserved) {
-            info.rcWork.left = reservation.left;
-            info.rcWork.right = reservation.right;
-            info.rcWork.bottom = reservation.bottom;
-        }
         // The icon size zooms the whole Dock: every DIP below becomes larger.
         // 100% is the standard size for this display: smaller displays (most
         // laptops) get a proportionally smaller Dock.
         const double fit = window::FitScale((info.rcMonitor.right - info.rcMonitor.left) * 96.0 / monitorDpi,
                                             (info.rcMonitor.bottom - info.rcMonitor.top) * 96.0 / monitorDpi);
-        dpi = foregroundStrip ? std::max(1u, static_cast<unsigned>(std::lround(monitorDpi * static_cast<float>(CompactDips) / BarHeight))) :
-            std::max(48u, static_cast<unsigned>(std::lround(monitorDpi * look.iconScale / 100.0 * fit)));
+        dpi = std::max(48u, static_cast<unsigned>(std::lround(monitorDpi * look.iconScale / 100.0 * fit)));
         // With many icons, shrink the whole Dock until it fits the work area.
         const float needed = RestWidth() + IconSize + Spacing();
         const int available = Vertical() ? info.rcWork.bottom - info.rcWork.top : info.rcWork.right - info.rcWork.left;
         if (needed * static_cast<float>(dpi) / 96 > static_cast<float>(available))
             dpi = std::max(1u, static_cast<unsigned>(std::floor(static_cast<float>(available) * 96 / needed)));
-        compactDepth = reserved ? static_cast<float>(reservation.bottom - reservation.top) * 96 / dpi : BarHeight;
         const float workWidth = static_cast<float>(available) * 96 / dpi;
-        overlayWidth = foregroundStrip ? workWidth : std::min(RestWidth() + ExtraWidth + IconSize + Spacing(), workWidth);
+        overlayWidth = std::min(RestWidth() + ExtraWidth + IconSize + Spacing(), workWidth);
         const int width = static_cast<int>(std::lround(Px(overlayWidth)));
-        const int height = reserved ? std::lround(Px(Headroom)) + reservation.bottom - reservation.top :
-            std::lround(Px(foregroundStrip ? Headroom + BarHeight : BaseDepth));
+        const int height=std::lround(Px(BaseDepth));
         const int flippedDepth = static_cast<int>(std::lround(Px(SurfaceDepth - BaseDepth)));
         const int horizontalSpace = std::max(0, available - width);
         const int towardCenter = MulDiv(horizontalSpace, std::clamp(look.positionOffset, 0, 50), 100);
         const int along = (Vertical() ? info.rcWork.top : info.rcWork.left) +
             (look.positionMode == dock::PositionLeft ? towardCenter :
              look.positionMode == dock::PositionRight ? horizontalSpace - towardCenter : horizontalSpace / 2);
-        const LONG offset = foregroundStrip ? 0 : MulDiv(look.bottomOffset, static_cast<int>(monitorDpi), 96);
+        const LONG offset = MulDiv(look.bottomOffset, static_cast<int>(monitorDpi), 96);
         switch (look.edge) {
         case dock::Edge::Top:
             overlayOrigin = {along, std::min(info.rcWork.top + offset, std::max(info.rcWork.top, info.rcWork.bottom - height)) - flippedDepth};
@@ -860,7 +668,7 @@ struct DockWindow::Impl {
         }
         // The bar's content is constant (a near-transparent fill under the glass):
         // render it once at the widest size and show a slice of it each frame.
-        const auto shape = Physical({0, Headroom, overlayWidth, foregroundStrip ? compactDepth : BarHeight});
+        const auto shape = Physical({0, Headroom, overlayWidth, BarHeight});
         if (!barCanvas->Begin(shape.width, shape.height, dpi)) return false;
         barCanvas->Rounded({0, 0, shape.width, shape.height}, 0, 0xffffff, 1.f / 255);
         const bool vertical = Vertical();
@@ -876,39 +684,15 @@ struct DockWindow::Impl {
         // restart. Reinsert both windows as one pair and explicitly show
         // them so a refresh can recover without restarting Lume.
         const bool wasCovered = desktopLayer.Covered();
-        const bool wasCompact=foregroundStrip;
-        if (dragged != None || pressed != None) {
-            desktopLayer.UpdateForegroundLayout();
-            if (desktopLayer.Blocked()) ReleaseReservation();
-            else if (foregroundStrip && desktopLayer.ForegroundLayout() && !IsRectEmpty(&reservation))
-                SetCompactReadiness(desktopLayer.ReservedAreaClear(reservation), true);
-        }
-        const bool resized = dragged == None && pressed == None && UpdateTaskbarGeometry();
         const bool reveal=!desktopLayer.Blocked()&&(resetOnReveal||(wasCovered&&look.followTaskbarOwner));
-        const bool transfer=(wasCompact!=foregroundStrip||reveal)&&ResetForHandoff();
-        if (resized) {
-            hovering = false;
-            if (!desktopLayer.Blocked()) ResetMaterial();
-            if (!Position()) { ReleaseReservation(); desktopLayer.CompactReady(false); visible = false; return; }
-        }
-        if(resized||transfer){
-            Layout();anchor={RestAnchor(),0};Anchor();
-        }
-        // Compose the single correctly-sized first frame before either
-        // layer becomes visible. Never show the stale compact/hovered frame.
-        const bool prepared=(resized&&!wasCovered||transfer)&&!desktopLayer.Blocked();
+        const bool transfer=reveal&&ResetForHandoff();
+        if(transfer){Layout();anchor={RestAnchor(),0};Anchor();}
+        const bool prepared=transfer&&!desktopLayer.Blocked();
         if(prepared&&!Paint())return;
         if(transfer&&!desktopLayer.Blocked())resetOnReveal=false;
         desktopLayer.Place();
         if (desktopLayer.KeepsDesktopDock() && !desktopLayer.Covered() && preview && IsWindowVisible(preview) &&
             !foreground_windows::IsCaptureOverlay(GetForegroundWindow())) PlacePreview(false);
-        if (resized && !desktopLayer.Covered() && previewIndex != None) {
-            if (preview) {
-                window_layer::SetFullscreenBypass(preview, desktopLayer.FullscreenBypass());
-                if (!desktopLayer.KeepsDesktopDock()) PlacePreview(false);
-            }
-            PaintPreview();
-        }
         if (desktopLayer.Covered() == wasCovered) return;
         if (desktopLayer.Covered()) {
             // A transition into a game also retires active previews and drag ghosts.
@@ -942,7 +726,15 @@ struct DockWindow::Impl {
         const float oldLeft = barLeft + oldOrigin;
         const auto keptPreviewKey = keepPreviewAfterClose && previewIndex < items.size()
             ? Key(items[previewIndex]) : std::string{};
+        const auto pressedKey=pressed<items.size()?Key(items[pressed]):std::string{};
         items = std::move(next);
+        pressed=None;
+        if(!pressedKey.empty()){
+            const auto found=std::find_if(items.begin(),items.end(),[&](const auto& item){return Key(item)==pressedKey;});
+            if(found!=items.end()&&std::none_of(std::next(found),items.end(),[&](const auto& item){return Key(item)==pressedKey;}))
+                pressed=static_cast<std::size_t>(found-items.begin());
+            else if(GetCapture()==icons)ReleaseCapture();
+        }
         RefreshAttention();
         collectionProgramKeys.assign(items.size(), {});
         for (std::size_t i = 0; i < items.size(); ++i)
@@ -963,14 +755,12 @@ struct DockWindow::Impl {
         UpdateNativeTaskbarLock();
         if (!dock::ValidEdge(look.edge)) look.edge = dock::Edge::Bottom;
         // The preference changes Explorer ownership, not the large Dock's
-        // desktop layer. Only a negotiated compact strip may rise above apps.
+        // desktop layer. Only an explicit summon may rise above apps.
         desktopLayer.KeepDesktopDock(look.keepDesktopDock || look.nativeHandoff, look.keepDesktopDock);
-        desktopLayer.ConfigureTaskbar(look.taskbarForeground, look.gamePrograms);
-        const bool wasCompact=foregroundStrip;
-        if (UpdateTaskbarGeometry()) { horizontalPositionChanged = true; ResetMaterial(); }
-        const bool modeChanged=wasCompact!=foregroundStrip;
-        const bool resetMode=modeChanged&&ResetForHandoff();
-        if(resetMode)screen.clear();
+        if(taskbarUnlocked&&pressed!=None){
+            pressed=None;
+            if(GetCapture()==icons)ReleaseCapture();
+        }
         look.reflectionRatio = std::clamp(look.reflectionRatio, 0, 100);
         look.reflectionTransparency = std::clamp(look.reflectionTransparency, 0, 100);
         look.iconScale = std::clamp(look.iconScale, 50, 200);
@@ -980,10 +770,10 @@ struct DockWindow::Impl {
         if (!dock::ValidBottomOffset(look.bottomOffset)) look.bottomOffset = dock::DefaultBottomOffset;
         if (!dock::ValidIconSpacing(look.iconSpacing)) look.iconSpacing = dock::DefaultIconSpacing;
         frosted = look.frosted;
-        if (look.transparent || look.acrylic || edition::compat.load()) { material.Detach(); lastMaterial = {}; }
+        if (look.transparent || look.acrylic || edition::DrawnGlass(look.frosted)) { material.Detach(); lastMaterial = {}; }
         const float previousPointerX = pointerX, previousPointerY = pointerY;
         const bool hadPointer = hovering && previousPointerX > -1e8f && previousPointerY > -1e8f;
-        pressed = hover = None;
+        hover = None;
         const auto keptPreview = std::find_if(items.begin(), items.end(), [&](const auto& item) {
             return !keptPreviewKey.empty() && Key(item) == keptPreviewKey;
         });
@@ -993,11 +783,10 @@ struct DockWindow::Impl {
         for (const auto& item : items) {
             const auto key = Key(item);
             const auto found = motion.find(key);
-            if(resetMode)kept[key]=Motion{};
-            else if (found != motion.end() && !(foregroundStrip && horizontalPositionChanged)) kept[key] = found->second;
+            if (found != motion.end()) kept[key] = found->second;
             else {
                 Motion fresh;
-                fresh.scale.value = visible && !reducedMotion ? (foregroundStrip ? .82f : .3f) : 1.f;  // new icons pop in
+                fresh.scale.value = visible && !reducedMotion ?  .3f : 1.f;  // new icons pop in
                 kept[key] = fresh;
             }
         }
@@ -1005,8 +794,6 @@ struct DockWindow::Impl {
         if (!Position()) {
             // Let the session retry if a monitor/D2D transition temporarily
             // prevents the new surface from being prepared.
-            ReleaseReservation();
-            desktopLayer.CompactReady(false);
             visible = false;
             return false;
         }
@@ -1066,7 +853,7 @@ struct DockWindow::Impl {
         const double now = AnimationSeconds();
         const float dt = std::clamp(static_cast<float>(now - lastFrame), .0005f, .05f);
         lastFrame = now;
-        const bool magnify = !foregroundStrip && hovering && dragged == None && gapSlot == None;
+        const bool magnify = hovering && dragged == None && gapSlot == None;
         std::vector<dock::Item> rest;
         if (magnify) for (const auto i : order) rest.push_back(items[i]);
         const float pointerRest = magnify && layoutX.size() == items.size() ? RestOf(pointerX - barLeft) : -1e9f;
@@ -1106,21 +893,15 @@ struct DockWindow::Impl {
             for (auto it = mirrors.begin(); it != mirrors.end();)
                 it = it->second.first.expired() ? mirrors.erase(it) : std::next(it);
         }
-        const float surfaceDepth = foregroundStrip ? std::max(SurfaceDepth, Headroom + compactDepth) : SurfaceDepth;
+        const float surfaceDepth = SurfaceDepth;
         if (!iconCanvas->Begin(Vertical() ? SurfaceDepth : overlayWidth, Vertical() ? overlayWidth : surfaceDepth, dpi)) {
-            ReleaseReservation(); desktopLayer.CompactReady(false);
             visible = false; return false;
         }
         // A near-transparent body over the bar keeps it hit-testable; the
         // headroom stays fully transparent and passes clicks through.
-        const auto body = Physical({foregroundStrip ? 0.f : barLeft, Headroom,
-                                    foregroundStrip ? overlayWidth : barWidth, foregroundStrip ? compactDepth : BarHeight});
+        const auto body = Physical({barLeft, Headroom,barWidth,BarHeight});
         edition::Pane(icons,look.acrylic,look.frosted);
-        if (foregroundStrip) {
-            ForgetAcrylicWindow(icons);
-            // A single alpha unit keeps a transparent strip clickable without dimming icons.
-            iconCanvas->Rounded(body, 0, 0x121820, std::clamp(look.compactOpacity / 100.f, 1.f / 255, 1.f));
-        } else if (!look.transparent && (look.acrylic || edition::compat.load())) {
+        if (!look.transparent && (look.acrylic || edition::DrawnGlass(look.frosted))) {
             const auto rasterLimit = static_cast<unsigned>(std::clamp(
                 std::ceil(static_cast<double>(Px(std::max(body.width, body.height)))), 1.0, 8192.0));
             PaintAcrylic(*iconCanvas, icons, glass_scope::Dock, body, BarCornerRadius(), &overlayOrigin,
@@ -1131,8 +912,7 @@ struct DockWindow::Impl {
         }
         const auto barRect = ScreenRect(body);
         const POINT barOrigin{barRect.left, barRect.top};
-        const SIZE barSize{foregroundStrip ? barRect.right - barRect.left : std::lround(Px(body.width)),
-                           foregroundStrip ? barRect.bottom - barRect.top : std::lround(Px(body.height))};
+        const SIZE barSize{std::lround(Px(body.width)),std::lround(Px(body.height))};
         UpdateThumbnails(barOrigin);
         std::size_t labelled = None;
         for (const auto i : order) {
@@ -1157,15 +937,15 @@ struct DockWindow::Impl {
         }
         const SIZE iconSize{static_cast<LONG>(iconBitmap.width),static_cast<LONG>(iconBitmap.height)};
         if (!barSurface.Compose(bar, barOrigin, barSize)) {
-            ReleaseReservation(); desktopLayer.CompactReady(false); visible = false; return false;
+            visible = false; return false;
         }
         if (!iconSurface.Compose(icons, overlayOrigin, iconSize)) {
             for (HWND part : {icons,bar}) if (IsWindowVisible(part))
                 SetWindowPos(part,nullptr,0,0,0,0,SWP_NOMOVE|SWP_NOSIZE|SWP_NOZORDER|SWP_NOACTIVATE|SWP_HIDEWINDOW);
-            ReleaseReservation(); desktopLayer.CompactReady(false); visible = false; return false;
+            visible = false; return false;
         }
         PublishSlots();
-        if (foregroundStrip || look.transparent || look.acrylic || edition::compat.load() || desktopLayer.Covered()) return true;  // "无": no glass under the icons
+        if (look.transparent || look.acrylic || edition::DrawnGlass(look.frosted) || desktopLayer.Covered()) return true;  // "无": no glass under the icons
         LumeMaterialParameters p;
         std::memset(&p, 0, sizeof(p));
         p.size = sizeof(p);
@@ -1317,7 +1097,7 @@ struct DockWindow::Impl {
         else if (const auto bitmap = Icon(item)) {
             iconCanvas->ImageBitmap(bitmap, r);
             // The reflection stays on the row while the icon lifts or is dragged.
-            if (!foregroundStrip && look.reflection && i != dragged && look.reflectionRatio > 0 && look.reflectionTransparency < 100) {
+            if (look.reflection && i != dragged && look.reflectionRatio > 0 && look.reflectionTransparency < 100) {
                 const float reflectionTop = bottom + 1;
                 const float mirrorHeight = size * look.reflectionRatio / 100.f;
                 if (mirrorHeight > 0)
@@ -1366,7 +1146,6 @@ struct DockWindow::Impl {
         previewCards.clear();
     }
     void HidePreview() {
-        if (foregroundStrip && previewIndex != None && hover != None) RequestPaint();
         if (icons) {
             KillTimer(icons, PreviewTimer);
             KillTimer(icons, PreviewLeaveTimer);
@@ -1419,7 +1198,7 @@ struct DockWindow::Impl {
         SetWindowPos(preview, previewAnchor, 0, 0, 0, 0, flags | (show ? SWP_SHOWWINDOW : 0));
     }
     void ShowPreview(std::size_t index) {
-        if (index >= items.size() || layoutX.size() != items.size() || compactRecovering) return;
+        if (index >= items.size() || layoutX.size() != items.size()) return;
         HidePreview();
         PruneSnapshots();
         const auto& item = items[index];
@@ -1444,7 +1223,6 @@ struct DockWindow::Impl {
         previewIndex = index;
         previewPage = 0;
         PaintPreview(true);
-        if (foregroundStrip && previewIndex != None) RequestPaint();
     }
     void PaintPreview(bool opening = false) {
         if (previewIndex >= items.size() || previewWindows.empty()) { HidePreview(); return; }
@@ -1788,17 +1566,13 @@ struct DockWindow::Impl {
         return vertical && (look.edge == dock::Edge::Top || look.edge == dock::Edge::Left) ? SurfaceDepth - value : value;
     }
     void Pointer(float x, float y) {
-        const auto previous = hover;
         hovering = dragged != None || (y >= Headroom && y <= Headroom + BarHeight && x >= barLeft && x <= barLeft + barWidth) ||
                    (hover != None && y >= Headroom - IconSize * (MaxScale - 1));
         pointerX = x;
         pointerY = y;
         hover = hovering ? HitAt(x, y) : None;
         SyncPreview();
-        // Keep compact hover hit-testing, labels and preview timers, but don't
-        // start a geometry animation for ordinary pointer movement.
-        if (!foregroundStrip || dragged != None) Animate();
-        else if (previous != hover) RequestPaint();
+        Animate();
     }
     void RefreshPointer(float fallbackX = -1e9f, float fallbackY = -1e9f) {
         if (!icons || !visible) return;
@@ -1819,11 +1593,10 @@ struct DockWindow::Impl {
         else Leave();
     }
     void Leave() {
-        const auto previous = std::exchange(hover, None);
+        hover=None;
         hovering = false;
         SyncPreview();
-        if (!foregroundStrip) Animate();
-        else if (previous != None) RequestPaint();
+        Animate();
     }
     // Pinned insertion slot for a point in icon-layer DIPs, against the rest
     // layout centred where the bar is now. Animated positions are not used: they
@@ -2089,10 +1862,8 @@ struct DockWindow::Impl {
             DestroyWindow(old);
         }
         attention.Clear();
-        ReleaseReservation();
-        reservationPending = appBarMovePending = false;
-        foregroundStrip = false;
-        resetOnReveal=stationaryHoverBlocked=false;lastCompactApplication=nullptr;
+        explorerRestackPending=false;
+        resetOnReveal=stationaryHoverBlocked=false;
         if (icons) KillTimer(icons, NativeTaskbarWatch);
         taskbarWatchRunning = taskbarUnlocked = false;
         desktopLayer.NativeTaskbarUnlocked(false);
@@ -2152,34 +1923,15 @@ struct DockWindow::Impl {
             if (message == TaskbarCreatedMessage()) RegisterShellHookWindow(hwnd);
             return DefWindowProcW(hwnd, message, w, l);
         }
-        if (hwnd == self->bar && message == AppBarCallback) {
-            if (w == ABN_POSCHANGED || w == ABN_FULLSCREENAPP) self->QueueReservation();
+        const UINT taskbarCreated=TaskbarCreatedMessage();
+        if(hwnd==self->bar&&taskbarCreated&&message==taskbarCreated){
+            if(!self->explorerRestackPending)
+                self->explorerRestackPending=PostMessageW(self->icons,ExplorerRestackMessage,0,0)!=FALSE;
             return 0;
         }
-        const UINT taskbarCreated = TaskbarCreatedMessage();
-        if (hwnd == self->bar && taskbarCreated && message == taskbarCreated) {
-            self->QueueReservation(true);
-            return 0;
-        }
-        if (hwnd == self->icons && message == ReservationMessage) {
-            self->reservationPending = false;
+        if(hwnd==self->icons&&message==ExplorerRestackMessage){
+            self->explorerRestackPending=false;
             self->RestackVisible();
-            return 0;
-        }
-        if (hwnd == self->bar && message == WM_WINDOWPOSCHANGED && self->appBarRegistered &&
-            !self->appBarMovePending) {
-            self->appBarMovePending = PostMessageW(hwnd,AppBarMovedMessage,0,0) != FALSE;
-        }
-        if (hwnd == self->bar && message == AppBarMovedMessage) {
-            self->appBarMovePending = false;
-            RECT pos{};
-            if (self->appBarRegistered && GetWindowRect(hwnd,&pos) && EqualRect(&pos,&self->reservation) &&
-                !EqualRect(&pos,&self->lastNotifiedAppBar)) {
-                self->lastNotifiedAppBar = pos;
-                APPBARDATA data{};
-                data.cbSize = sizeof(data); data.hWnd = hwnd;
-                self->AppBar(ABM_WINDOWPOSCHANGED,data);
-            }
             return 0;
         }
         if (message == WM_NCDESTROY) { ForgetAcrylicWindow(hwnd); SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0); return DefWindowProcW(hwnd, message, w, l); }
@@ -2284,21 +2036,10 @@ struct DockWindow::Impl {
         }
         switch (message) {
         case WM_TIMER:
-            if (w == CompactRecoveryTimer) {
-                if (!self->compactRecoveryTimerArmed) return 0; // queued tick after disarm
-                if (self->visible && self->compactRecovering) {
-                    self->UpdateNativeTaskbarLock();
-                    self->RestackVisible();
-                } else self->EndCompactRecovery();
-                return 0;
-            }
             if (w == NativeTaskbarWatch) {
-                if(GetCapture()==hwnd&&self->pressed!=None&&GetAsyncKeyState(VK_LBUTTON)>=0&&
-                    !(GetQueueStatus(QS_MOUSEBUTTON)&(QS_MOUSEBUTTON<<16))) {
-                    SendMessageW(hwnd,WM_CANCELMODE,0,0);
-                    if(GetCapture()==hwnd)ReleaseCapture();
-                }
-                if (self->UpdateNativeTaskbarLock() || self->CheckForegroundChange()) self->RestackVisible();
+                // GetAsyncKeyState may return zero under UIPI even while
+                // our captured button is down. Trust local input/capture only.
+                if (self->UpdateNativeTaskbarLock()) self->RestackVisible();
                 return 0;
             }
             if (w == PreviewTimer) {
@@ -2336,7 +2077,9 @@ struct DockWindow::Impl {
             }
             break;
         case WM_CANCELMODE:
+            self->pressed=None;
             if(self->dragged!=None)self->EndDrag(false);
+            if(GetCapture()==hwnd)ReleaseCapture();
             self->HidePreview();self->HideGhost();self->hovering=false;self->hover=None;
             self->dropCollection.clear();self->gapSlot=None;self->RecycleHover({});
             self->RequestPaint();
@@ -2362,6 +2105,12 @@ struct DockWindow::Impl {
         }
         case PaintMessage:self->paintPending=false;if(self->visible)self->Paint();return 0;
         case WM_MOUSEMOVE: {
+            // A local mouse move reports button state independently of UIPI.
+            // If a captured release was lost, cancel only on such evidence;
+            // a queued real button-up still owns completion of the click.
+            if(self->pressed!=None&&GetCapture()==hwnd&&!(w&MK_LBUTTON)&&
+                !(GetQueueStatus(QS_MOUSEBUTTON)&(QS_MOUSEBUTTON<<16)))
+                SendMessageW(hwnd,WM_CANCELMODE,0,0);
             const float x = self->Dip(l, false), y = self->Dip(l, true);
             if (self->pressed != None && Movable(self->items[self->pressed]) && (w & MK_LBUTTON)) {
                 const POINT point{GET_X_LPARAM(l), GET_Y_LPARAM(l)};
@@ -2477,8 +2226,6 @@ struct DockWindow::Impl {
         case WM_DISPLAYCHANGE:
         case WM_DPICHANGED:
             if (self->visible) {
-                self->reservationDirty = true;
-                self->UpdateTaskbarGeometry();
                 if (!self->Position()) {
                     self->visible = false;
                     return message == WM_DPICHANGED ? 0 : DefWindowProcW(hwnd, message, w, l);
@@ -2492,7 +2239,7 @@ struct DockWindow::Impl {
             if(self->visible)self->Paint();
             return 0;
         case LumeAcrylicChangedMessage:
-            if ((self->look.acrylic || edition::compat.load()) && self->visible) self->Paint();
+            if ((self->look.acrylic || edition::DrawnGlass(self->look.frosted)) && self->visible) self->Paint();
             return 0;
         case WM_SETTINGCHANGE:
             if (self->UpdateNativeTaskbarLock()) self->RestackVisible();
@@ -2503,12 +2250,9 @@ struct DockWindow::Impl {
                     self->RequestPaint();
                 }
             }
-            if (w==SPI_SETDESKWALLPAPER && (self->look.acrylic || edition::compat.load())) InvalidateAcrylicWallpaper();
+            if (w==SPI_SETDESKWALLPAPER && (self->look.acrylic || edition::DrawnGlass(self->look.frosted))) InvalidateAcrylicWallpaper();
             if (w == SPI_SETWORKAREA && self->visible) {
-                // AppBar position changes post their own coalesced callback. A
-                // non-AppBar Dock still needs its normal work-area repaint.
-                if (self->appBarRegistered) self->QueueReservation();
-                else if (self->Position() && self->Paint()) self->RestackVisible();
+                if (self->Position() && self->Paint()) self->RestackVisible();
             }
             break;
         }
@@ -2527,6 +2271,7 @@ bool DockWindow::Show(std::vector<dock::Item> items, const DockAppearance& look)
 void DockWindow::Stop() { impl_->Stop(); }
 bool DockWindow::Paint() { return impl_->Paint(); }
 bool DockWindow::SummonTemporarily(bool allowFullscreen) {
+    if(impl_->look.followTaskbarOwner&&taskbar::NativeOnly(taskbar::maximizedTaskbarMode.load()))return false;
     if (impl_->UpdateNativeTaskbarLock()) impl_->RestackVisible();
     if (!impl_->visible || !impl_->icons || !impl_->bar) return false;
     if (!impl_->desktopLayer.Summoned()) impl_->ResetMaterial();
@@ -2607,6 +2352,7 @@ bool DockWindow::HasCachedSnapshot(std::uint64_t window) const {
     const auto found = impl_->snapshots.find(window);
     return found != impl_->snapshots.end() && found->second.image != nullptr;
 }
+UINT DockWindow::LayoutDpi() const { return impl_->dpi; }
 RECT DockWindow::IconBounds(std::size_t index) const {
     auto& s = *impl_;
     if (index >= s.items.size() || s.layoutX.size() != s.items.size()) return {};

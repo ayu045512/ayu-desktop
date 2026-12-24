@@ -97,8 +97,9 @@ void NativeCalendarWindow::Stop() {
     material_.Detach();
     if(window_)KillTimer(window_,kAgendaTimer);
     if(window_) {const auto old=window_;KillTimer(old,kMidnightTimer);KillTimer(old,kHighlightTimer);dragging_=false;sizing_=false;if(GetCapture()==old)ReleaseCapture();DestroyWindow(old);window_=nullptr;}
-    renderer_.reset();bitmap_={};view_={};snap_={};confirmedBounds_.reset();interactionBounds_.reset();remoteEdges_=0;remoteSource_=nullptr;initialPending_=false;stopping_=false;
+    // Finish releasing WIC/D2D canvas resources while the renderer still owns its COM apartment.
     acrylicCanvas_.reset();acrylicBackground_={};
+    renderer_.reset();bitmap_={};view_={};snap_={};confirmedBounds_.reset();interactionBounds_.reset();remoteEdges_=0;remoteSource_=nullptr;initialPending_=false;stopping_=false;
     todos_.Update({});agenda_={};
 }
 calendar::Profile NativeCalendarWindow::CurrentBounds() const {
@@ -147,7 +148,7 @@ bool NativeCalendarWindow::Paint() {
     renderState.weather=weather_;
     const auto originalMaterial=preferences_.MaterialChoice();
     edition::Pane(window_,originalMaterial==calendar::Material::Acrylic,originalMaterial==calendar::Material::FrostedGlass);
-    if(edition::compat.load()&&(originalMaterial==calendar::Material::LiquidGlass||originalMaterial==calendar::Material::FrostedGlass))renderPrefs.ActiveAppearance().material=calendar::Material::Acrylic;
+    if(edition::DrawnGlass(originalMaterial==calendar::Material::FrostedGlass)&&(originalMaterial==calendar::Material::LiquidGlass||originalMaterial==calendar::Material::FrostedGlass))renderPrefs.ActiveAppearance().material=calendar::Material::Acrylic;
     const auto selection=renderPrefs.MaterialChoice();
     const bool acrylic=selection==calendar::Material::Acrylic;
     renderState.materialReady=(selection==calendar::Material::LiquidGlass||
@@ -186,7 +187,7 @@ void NativeCalendarWindow::UpdateMaterial() {
     if(!window_||stopping_)return;
     // The "普通" material draws its own opaque panel.
     const auto selection=preferences_.MaterialChoice();
-    if(edition::compat.load()||(selection!=calendar::Material::LiquidGlass&&selection!=calendar::Material::FrostedGlass)){
+    if(selection!=calendar::Material::FrostedGlass||edition::DrawnGlass(true)){
         if(material_.State()!=WidgetMaterialState::Detached)material_.Detach();
         return;
     }
@@ -405,10 +406,10 @@ LRESULT CALLBACK NativeCalendarWindow::WindowProc(HWND w,UINT message,WPARAM wp,
     case LumeMaterialStatusChangedMessage:{self->Paint();const auto callback=self->onMaterialChanged_;if(callback)callback();return 0;}
     case edition::Refresh:self->Paint();return 0;
     case LumeAcrylicChangedMessage:
-        if((edition::compat.load()||self->preferences_.MaterialChoice()==calendar::Material::Acrylic))self->Paint();
+        if((edition::compat.load()||self->preferences_.MaterialChoice()==calendar::Material::LiquidGlass||self->preferences_.MaterialChoice()==calendar::Material::Acrylic))self->Paint();
         return 0;
     case WM_MOVE:
-        if(self->dragging_&&(edition::compat.load()||self->preferences_.MaterialChoice()==calendar::Material::Acrylic)&&IsWindowVisible(w))
+        if(self->dragging_&&(edition::compat.load()||self->preferences_.MaterialChoice()==calendar::Material::LiquidGlass||self->preferences_.MaterialChoice()==calendar::Material::Acrylic)&&IsWindowVisible(w))
             self->Paint();
         break;
     case widget_snap::CancelMessage:{
@@ -455,7 +456,7 @@ LRESULT CALLBACK NativeCalendarWindow::WindowProc(HWND w,UINT message,WPARAM wp,
     case WM_TIMECHANGE:self->RefreshToday();return 0;
     case WM_POWERBROADCAST:if(wp==PBT_APMRESUMEAUTOMATIC||wp==PBT_APMRESUMESUSPEND)self->RefreshToday();return TRUE;
     case WM_SETTINGCHANGE:
-        if(wp==SPI_SETDESKWALLPAPER&&(edition::compat.load()||self->preferences_.MaterialChoice()==calendar::Material::Acrylic))
+        if(wp==SPI_SETDESKWALLPAPER&&(edition::compat.load()||self->preferences_.MaterialChoice()==calendar::Material::LiquidGlass||self->preferences_.MaterialChoice()==calendar::Material::Acrylic))
             InvalidateAcrylicWallpaper();
         // Taskbar resized, moved or set to auto-hide: stay in the new work area.
         if(wp==SPI_SETWORKAREA){const auto confirmed=self->confirmedBounds_;if(self->ApplyBounds(true,confirmed?&*confirmed:nullptr))self->confirmedBounds_=self->CurrentBounds();}
@@ -618,7 +619,7 @@ LRESULT CALLBACK NativeCalendarWindow::WindowProc(HWND w,UINT message,WPARAM wp,
         self->material_.Detach();
         KillTimer(w,kMidnightTimer);KillTimer(w,kHighlightTimer);KillTimer(w,kRemoteHighlightTimer);KillTimer(w,kAgendaTimer);self->CancelTodoEditor();
         self->ClearSnap();RemovePropW(w,lume::window_ids::DesktopWidgetProp);RemovePropW(w,widget_snap::Capability);RemovePropW(w,widget_snap::ActiveEdges);
-        SetWindowLongPtrW(w,GWLP_USERDATA,0);self->window_=nullptr;self->picker_.Close();self->renderer_.reset();self->bitmap_={};self->todos_.Update({});self->agenda_={};
+        SetWindowLongPtrW(w,GWLP_USERDATA,0);self->window_=nullptr;self->picker_.Close();self->acrylicCanvas_.reset();self->acrylicBackground_={};self->renderer_.reset();self->bitmap_={};self->todos_.Update({});self->agenda_={};
         self->dragging_=false;self->sizing_=false;self->view_={};self->snap_={};self->confirmedBounds_.reset();self->interactionBounds_.reset();self->islandWheelDelta_=0;self->remoteEdges_=0;self->remoteSource_=nullptr;break;
     default:break;
     }

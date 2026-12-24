@@ -64,8 +64,6 @@ struct Collection {
     std::string id, title;
     std::vector<std::string> paths;  // normalized local paths; hidden from the flat launchpad
 };
-inline constexpr int DefaultCompactOpacity = 95;
-inline constexpr int DefaultCompactIconSpacing = 4; // physical DIPs at compact scale
 struct LaunchpadGroup {
     unsigned id;
     std::string title;
@@ -103,7 +101,6 @@ struct Preferences {
     int positionOffset = DefaultPositionOffset; // percentage of the half-width toward center
     int bottomOffset = DefaultBottomOffset;  // extra distance above the default bottom margin, in DIPs
     int iconSpacing = DefaultIconSpacing;  // DIPs before iconScale is applied
-    int compactOpacity = DefaultCompactOpacity, compactIconSpacing = DefaultCompactIconSpacing;
     int launchpadScale=DefaultLaunchpadScale;
     int launchpadIconScale=DefaultLaunchpadIconScale;
     int launchpadSpacingX=DefaultLaunchpadSpacing,launchpadSpacingY=DefaultLaunchpadSpacing;

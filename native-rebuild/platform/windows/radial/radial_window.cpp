@@ -90,12 +90,12 @@ struct RadialWindow::Impl {
         frosted=nextFrosted;transparent=nextTransparent;acrylic=nextAcrylic;if(!window||!visible)return true;
         if(!canvas||!canvas->Begin(320,320,dpi))return false;
         edition::Pane(window,acrylic,frosted);
-        if(!transparent&&(edition::compat.load()||acrylic)) PaintAcrylic(*canvas,window,glass_scope::Radial,{Center-Outer,Center-Outer,2*Outer,2*Outer},Outer,nullptr,Inner);
+        if(!transparent&&(edition::DrawnGlass(frosted)||acrylic)) PaintAcrylic(*canvas,window,glass_scope::Radial,{Center-Outer,Center-Outer,2*Outer,2*Outer},Outer,nullptr,Inner);
         else { ForgetAcrylicWindow(window); canvas->AnnularSector(Center,Center,Inner,Outer,0,360,0xffffff,1.f/255); }
         RadialWindow::Draw(*canvas,hover);
         if(!canvas->Finish(bitmap))return false;
         if(!surface.Present(window,bitmap))return false;
-        if(edition::compat.load()||transparent||acrylic){material.Detach();return true;}
+        if(edition::DrawnGlass(frosted)||transparent||acrylic){material.Detach();return true;}
         LumeMaterialParameters p{};p.size=sizeof(p);p.owner=window;p.frosted=frosted;p.opticalProfile=1;p.lightForeground=1;
         p.cornerRadius=160;p.innerRadius=76;p.studioScope=lume::platform::windows::glass_scope::Radial;
         BOOL animate=TRUE;SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION,0,&animate,0);p.reducedMotion=!animate;
@@ -137,7 +137,7 @@ struct RadialWindow::Impl {
             case WM_MOUSEACTIVATE:return MA_NOACTIVATE;
             case WM_ERASEBKGND:return 1;
             case edition::Refresh:if(self->visible)self->Paint(self->frosted,self->transparent,self->acrylic);return 0;
-            case LumeAcrylicChangedMessage:if((edition::compat.load()||self->acrylic)&&self->visible)self->Paint(self->frosted,self->transparent,self->acrylic);return 0;
+            case LumeAcrylicChangedMessage:if((edition::DrawnGlass(self->frosted)||self->acrylic)&&self->visible)self->Paint(self->frosted,self->transparent,self->acrylic);return 0;
             case WM_PAINT:{PAINTSTRUCT paint{};BeginPaint(hwnd,&paint);EndPaint(hwnd,&paint);return 0;}
             case WM_NCHITTEST:{POINT p{GET_X_LPARAM(l),GET_Y_LPARAM(l)};ScreenToClient(hwnd,&p);
                 return radial::InRing(static_cast<float>(p.x)*96/self->dpi,static_cast<float>(p.y)*96/self->dpi)?HTCLIENT:HTTRANSPARENT;}

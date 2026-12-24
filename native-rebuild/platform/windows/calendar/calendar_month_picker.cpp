@@ -24,9 +24,9 @@ bool CalendarMonthPicker::Open(HINSTANCE instance,HWND owner,CalendarRect screen
     Paint(); ShowWindow(window_,SW_SHOW); SetFocus(window_); return true;
 }
 void CalendarMonthPicker::Close(bool restoreFocus) {
-    if(!window_) {renderer_.reset();return;}
+    if(!window_) {acrylicCanvas_.reset();acrylicBackground_={};renderer_.reset();return;}
     const auto notify=closed_; const auto owner=owner_; const auto old=window_;
-    window_=nullptr; DestroyWindow(old);renderer_.reset();acrylicCanvas_.reset();acrylicBackground_={};
+    window_=nullptr; DestroyWindow(old);acrylicCanvas_.reset();acrylicBackground_={};renderer_.reset();
     if(restoreFocus&&IsWindow(owner)) SetFocus(owner);
     if(notify) notify(restoreFocus);
 }
@@ -35,7 +35,7 @@ void CalendarMonthPicker::Paint() {
     auto effective=preferences_;
     const auto originalMaterial=preferences_.MaterialChoice();
     edition::Pane(window_,originalMaterial==calendar::Material::Acrylic,originalMaterial==calendar::Material::FrostedGlass);
-    if(edition::compat.load()&&(originalMaterial==calendar::Material::LiquidGlass||originalMaterial==calendar::Material::FrostedGlass))effective.ActiveAppearance().material=calendar::Material::Acrylic;
+    if(edition::DrawnGlass(originalMaterial==calendar::Material::FrostedGlass)&&(originalMaterial==calendar::Material::LiquidGlass||originalMaterial==calendar::Material::FrostedGlass))effective.ActiveAppearance().material=calendar::Material::Acrylic;
     CalendarBitmap frame; if(!renderer_||!renderer_->RenderPicker(effective,view_,width_,height_,dpi_,frame)) return;
     if(effective.MaterialChoice()==calendar::Material::Acrylic) {
         if(!acrylicCanvas_)acrylicCanvas_=std::make_unique<WidgetCanvas>();
@@ -122,7 +122,7 @@ LRESULT CALLBACK CalendarMonthPicker::WindowProc(HWND w,UINT m,WPARAM wp,LPARAM 
     switch(m) {
     case edition::Refresh:self->Paint();return 0;
     case LumeAcrylicChangedMessage:
-        if(edition::compat.load()||self->preferences_.MaterialChoice()==calendar::Material::Acrylic)self->Paint();
+        if(edition::compat.load()||self->preferences_.MaterialChoice()==calendar::Material::LiquidGlass||self->preferences_.MaterialChoice()==calendar::Material::Acrylic)self->Paint();
         return 0;
     case WM_ERASEBKGND:return 1;
     case WM_KEYDOWN:self->Key(static_cast<UINT>(wp));return 0;
@@ -147,8 +147,7 @@ LRESULT CALLBACK CalendarMonthPicker::WindowProc(HWND w,UINT m,WPARAM wp,LPARAM 
     case WM_NCDESTROY:{
         ForgetAcrylicWindow(w);
         SetWindowLongPtrW(w,GWLP_USERDATA,0);
-        if(self->window_==w){self->window_=nullptr;self->renderer_.reset();self->acrylicCanvas_.reset();
-            self->acrylicBackground_={};const auto callback=self->closed_;if(callback)callback(false);}
+        if(self->window_==w){self->window_=nullptr;self->acrylicCanvas_.reset();self->acrylicBackground_={};self->renderer_.reset();const auto callback=self->closed_;if(callback)callback(false);}
         return DefWindowProcW(w,m,wp,lp);
     }
     default:break;

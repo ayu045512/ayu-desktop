@@ -26,7 +26,8 @@ $names = @(
     'lume-island-reminder-scheduler-test',
     'lume-native-clock-window-test',
     'lume-dynamic-island-test',
-    'lume-compatible-material-test'
+    'lume-compatible-material-test',
+    'lume-acrylic-background-test'
 )
 $raw = & ctest --test-dir $build --show-only=json-v1
 if ($LASTEXITCODE -ne 0) { throw 'CTest discovery failed' }
@@ -37,6 +38,8 @@ $regex = '^(' + ($names -join '|') + ')$'
 if ($LASTEXITCODE -ne 0) { throw 'CTest release gate failed' }
 & (Join-Path $build 'lume-dock-interaction-test.exe') --weixin-routing
 if ($LASTEXITCODE -ne 0) { throw 'Messenger routing fixture failed' }
+& (Join-Path $build 'lume-dock-interaction-test.exe') --restore-only
+if ($LASTEXITCODE -ne 0) { throw 'Window restore fixture failed' }
 Write-Host 'PASS: automated release checks'
 
 

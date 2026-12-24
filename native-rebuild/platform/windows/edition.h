@@ -17,6 +17,8 @@ inline bool Write(const wchar_t* name, DWORD value) {
     return RegSetKeyValueW(HKEY_CURRENT_USER,Key,name,REG_DWORD,&value,sizeof(value))==ERROR_SUCCESS;
 }
 inline std::atomic_bool compat{false};
+// Both selectable glass materials are composited translucent panes on every supported OS.
+inline bool DrawnGlass(bool){return true;}
 inline constexpr wchar_t SurfaceKey[]=L"AyuDesktop.MaterialMode";
 inline void Pane(HWND hwnd,bool acrylic,bool frosted){
     if(!hwnd)return;

@@ -10,7 +10,7 @@ void Check(bool value, const char* name) {
 }
 }
 
-int main() {
+int main(int argc, char** argv) {
     using namespace lume::platform::windows;
     Check(MapTrayCommand(1).value_or(TrayAction::Exit) == TrayAction::Open,
         "tray open command");
@@ -19,6 +19,20 @@ int main() {
     Check(MapTrayCommand(3).value_or(TrayAction::Open) == TrayAction::ExportDiagnostics,
         "tray export diagnostics command");
     Check(!MapTrayCommand(4).has_value(), "unknown tray commands are ignored");
+    const RECT trayIcon{1700,1000,1724,1024};
+    const POINT iconCenter{1712,1012};
+    const auto modern=L"TopLevelWindowForOverflowXamlIsland";
+    Check(ModernTrayIconHit(1,trayIcon,iconCenter,modern,101,101),
+          "Windows 11 Explorer overflow accepts the actual Ayu icon hit");
+    Check(!ModernTrayIconHit(1,trayIcon,iconCenter,modern,101,202)&&
+          !ModernTrayIconHit(1,trayIcon,iconCenter,modern,101,0)&&
+          !ModernTrayIconHit(1,trayIcon,iconCenter,L"TopLevelWindowForOverflowXamlIslandExtra",101,101),
+          "modern overflow requires the exact shell process and class");
+    Check(!ModernTrayIconHit(2,trayIcon,iconCenter,modern,101,101)&&
+          !ModernTrayIconHit(1,trayIcon,{1724,1012},modern,101,101)&&
+          !ModernTrayIconHit(1,{},iconCenter,modern,101,101),
+          "foreign icon IDs, neighboring icon hits and unknown bounds are rejected");
+    if (argc==2 && std::string(argv[1])=="--tray-policy-only") return passed ? 0 : 1;
     Check(ParseShellLaunch({}).kind == ShellLaunchKind::Interactive, "empty launch opens manager");
     Check(ParseShellLaunch({L"--tray-only"}).kind == ShellLaunchKind::TrayOnly, "native startup remains hidden");
     Check(ParseShellLaunch({L"-tray-only"}).kind == ShellLaunchKind::TrayOnly, "legacy startup spelling");

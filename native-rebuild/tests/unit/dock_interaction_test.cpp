@@ -8,6 +8,8 @@
 #include "platform/windows/dock/dock_desktop_layer.h"
 #include "core/taskbar/edition_lock.h"
 #include <cmath>
+#include <atomic>
+#include <thread>
 #include "platform/windows/dock/dock_slots.h"
 #include "platform/windows/widget_ui/LumeWidgetMenu.h"
 #include <windowsx.h>
@@ -34,6 +36,48 @@ void Pump(DWORD ms) {
         }
         Sleep(2);
     } while (GetTickCount64() < end);
+}
+// Private-desktop, cross-thread fixture: no user windows, screen capture or GPU.
+void RestoreScenario() {
+    std::atomic<HWND> published{nullptr};
+    std::thread owner([&] {
+        WNDCLASSW cls{};cls.hInstance=GetModuleHandleW(nullptr);cls.lpszClassName=L"AyuRestoreTest";
+        cls.lpfnWndProc=[](HWND hwnd,UINT message,WPARAM w,LPARAM l)->LRESULT {
+            if(message==WM_DESTROY){PostQuitMessage(0);return 0;}
+            return DefWindowProcW(hwnd,message,w,l);
+        };
+        Check(RegisterClassW(&cls)!=0,"register restore fixture window");
+        const auto window=CreateWindowExW(0,cls.lpszClassName,L"Restore fixture",WS_OVERLAPPEDWINDOW|WS_VISIBLE,
+            40,40,320,220,nullptr,nullptr,cls.hInstance,nullptr);
+        Check(window!=nullptr,"create cross-thread restore fixture");
+        published.store(window);
+        MSG msg{};while(GetMessageW(&msg,nullptr,0,0)>0)DispatchMessageW(&msg);
+    });
+    const auto wait=[&](auto condition,const char* why) {
+        const auto deadline=GetTickCount64()+3000;
+        while(!condition()&&GetTickCount64()<deadline)Pump(10);
+        Check(condition(),why);
+    };
+    wait([&]{return published.load()!=nullptr;},"restore fixture starts");
+    const auto hwnd=published.load();const auto handle=reinterpret_cast<std::uint64_t>(hwnd);
+    // Call the exact request shared by running/pinned activation after
+    // foreground selection. This desktop is intentionally never activated.
+    dock_sources::MinimizeFromDock(hwnd,false);
+    wait([&]{return IsIconic(hwnd)!=FALSE;},"cross-thread Dock normal minimize completed");
+    dock_sources::FocusWindow(handle);
+    wait([&]{return !IsIconic(hwnd);},"preview activation restores a minimized window");
+    Check(!IsZoomed(hwnd),"normal restore preserves normal placement");
+    Check(ShowWindowAsync(hwnd,SW_MAXIMIZE)!=FALSE,"request maximize");
+    wait([&]{return IsZoomed(hwnd)!=FALSE&&!IsIconic(hwnd);},"fixture maximized");
+    dock_sources::MinimizeFromDock(hwnd,true);
+    wait([&]{return IsIconic(hwnd)!=FALSE;},"cross-thread Dock animated minimize completed");
+    dock_sources::ActivateWindow(handle,true);
+    wait([&]{return !IsIconic(hwnd);},"running activation restores a minimized window");
+    Check(IsZoomed(hwnd),"restoration preserves previous maximized placement");
+    dock_sources::CancelPendingWindowRestore();
+    Check(PostMessageW(hwnd,WM_CLOSE,0,0)!=FALSE,"close private fixture");
+    owner.join();
+    std::puts("PASS cross-thread normal and animated minimize, normal and maximized restore");
 }
 HWND Find(const wchar_t* name) {
     struct Search { const wchar_t* name; HWND found = nullptr; } search{name};
@@ -293,7 +337,7 @@ void Scenario(bool visual) {
     std::vector<lume::dock::ProgramWindow> windows{{"C:/A.exe", "文档一", h1, false}};
     std::string activated, contextual, discarded;
     std::uint64_t selected = 0;
-    unsigned places = 0, collections = 0;
+    unsigned places = 0, collections = 0, activations = 0;
     DockWindow* view = nullptr;
     DockWindowPorts ports;
     ports.slotsName = L"Local\\LumeDockInteractionSlots-" + std::to_wstring(GetCurrentProcessId());
@@ -302,8 +346,8 @@ void Scenario(bool visual) {
         image->pixels.assign(48 * 48, 0xff3388cc); return image;
     };
     ports.windowsFor = [&](const Item&) { return windows; };
-    ports.focusWindow = [&](std::uint64_t handle) { selected = handle; };
-    ports.activate = [&](std::size_t i) { activated = view->ItemAt(i)->path; };
+    ports.focusWindow = [&](std::uint64_t handle) { selected = handle; dock_sources::FocusWindow(handle); };
+    ports.activate = [&](std::size_t i) { ++activations; activated = view->ItemAt(i)->path; };
     ports.context = [&](std::size_t i, POINT) { contextual = view->ItemAt(i)->path; };
     ports.place = [&](std::size_t, std::size_t, std::size_t) { ++places; };
     ports.collect = [&](const std::string&, const std::string&) { ++collections; return true; };
@@ -397,8 +441,17 @@ void Scenario(bool visual) {
     };
     click(gap, scale(28));
     Check(!selected && IsWindowVisible(leftGallery), "clicking between cards does not select a window");
+    ShowWindow(second,SW_MINIMIZE);
+    Check(IsIconic(second),"preview fixture begins with its selected window minimized");
     click(secondCenter, scale(28));
     Check(selected == h2 && !IsWindowVisible(leftGallery), "the former caption gap activates its card's window");
+    Pump(150);
+    Check(!IsIconic(second),"clicking a real preview card restores the selected window, not just its focus");
+    ShowWindow(second,SW_MINIMIZE);
+    Check(IsIconic(second),"running activation fixture begins minimized");
+    dock_sources::ActivateWindow(h2,true);
+    Pump(150);
+    Check(!IsIconic(second),"animated running activation also leaves the iconic state");
     CloseHandle(secondSnapshot);
     CloseHandle(firstSnapshot);
     windows.pop_back();
@@ -487,6 +540,42 @@ void Scenario(bool visual) {
     SendMessageW(dock.Handle(), WM_LBUTTONUP, 0, At(dock, 5));
     SendMessageW(dock.Handle(), WM_RBUTTONUP, 0, At(dock, 5));
     Check(activated == "C:/A.exe" && contextual == "C:/A.exe", "reordered click and context keep application identity");
+    auto count=activations;
+    // Synthetic down does not change GetAsyncKeyState (equivalent to UIPI
+    // returning zero), but the native timer must not destroy this press.
+    SendMessageW(dock.Handle(),WM_LBUTTONDOWN,MK_LBUTTON,At(dock,5));
+    SendMessageW(dock.Handle(),WM_TIMER,0x7c6,0);
+    SendMessageW(dock.Handle(),WM_LBUTTONUP,0,At(dock,5));
+    Check(activations==++count&&activated=="C:/A.exe","button-up after watch tick activates exactly once");
+    SendMessageW(dock.Handle(),WM_LBUTTONDOWN,MK_LBUTTON,At(dock,5));
+    Check(dock.Show(items,false),"refresh while button held");
+    SendMessageW(dock.Handle(),WM_LBUTTONUP,0,At(dock,5));
+    Check(activations==++count&&activated=="C:/A.exe","refresh retains the pressed identity");
+    SendMessageW(dock.Handle(),WM_LBUTTONDOWN,MK_LBUTTON,At(dock,5));
+    auto reordered=items;std::swap(reordered[5],reordered[6]);
+    Check(dock.Show(reordered,false),"model reorders while button held");
+    SendMessageW(dock.Handle(),WM_LBUTTONUP,0,At(dock,6));
+    Check(activations==++count&&activated=="C:/A.exe","release follows the surviving identity after reorder");
+    Check(dock.Show(items,false),"restore model order");
+    SendMessageW(dock.Handle(),WM_LBUTTONDOWN,MK_LBUTTON,At(dock,5));
+    auto withoutPressed=items;withoutPressed.erase(withoutPressed.begin()+5);
+    Check(dock.Show(withoutPressed,false),"refresh removes a pressed icon");
+    SendMessageW(dock.Handle(),WM_LBUTTONUP,0,At(dock,5));
+    Check(activations==count,"a removed press cannot activate the replacement");
+    Check(dock.Show(items,false),"restore click fixture order");Pump(650);
+    SendMessageW(dock.Handle(),WM_LBUTTONDOWN,MK_LBUTTON,At(dock,5));
+    SendMessageW(dock.Handle(),WM_CANCELMODE,0,0);
+    SendMessageW(dock.Handle(),WM_LBUTTONUP,0,At(dock,5));
+    Check(activations==count,"explicit cancellation does not click");
+    SendMessageW(dock.Handle(),WM_LBUTTONDOWN,MK_LBUTTON,At(dock,5));
+    SendMessageW(dock.Handle(),WM_MOUSEMOVE,0,At(dock,5));
+    SendMessageW(dock.Handle(),WM_LBUTTONUP,0,At(dock,5));
+    Check(activations==count,"a local no-button move recovers a lost release without clicking");
+    for(int i=0;i<2;++i){
+        SendMessageW(dock.Handle(),WM_LBUTTONDOWN,MK_LBUTTON,At(dock,5));
+        SendMessageW(dock.Handle(),WM_LBUTTONUP,0,At(dock,5));
+    }
+    count+=2;Check(activations==count,"two rapid running clicks are not debounced");
 
     Drag(dock, 5, left1.left - dock.IconBounds(5).left);
     SendMessageW(dock.Handle(), WM_KEYDOWN, VK_ESCAPE, 0); Pump(650);
@@ -695,14 +784,16 @@ int wmain(int argc, wchar_t** argv) {
     }
     if (argc > 1 && !wcscmp(argv[1], L"--handoff-fixture")) { HandoffScenario(); return 0; }
     if (argc > 1 && !wcscmp(argv[1],L"--attention-fixture")) { AttentionScenario(); return 0; }
+    if (argc > 1 && !wcscmp(argv[1],L"--restore-fixture")) { RestoreScenario(); return 0; }
     const bool attention=argc>1&&!wcscmp(argv[1],L"--attention");
     const bool handoff=argc>1&&!wcscmp(argv[1],L"--handoff");
-    if (argc > 1 && !handoff && !attention) { Scenario(wcscmp(argv[1], L"--visual") == 0); return 0; }
+    const bool restore=argc>1&&!wcscmp(argv[1],L"--restore-only");
+    if (argc > 1 && !handoff && !attention && !restore) { Scenario(wcscmp(argv[1], L"--visual") == 0); return 0; }
     const auto name = L"LumeDockInteraction-" + std::to_wstring(GetCurrentProcessId());
     HDESK desktop = CreateDesktopW(name.c_str(), nullptr, nullptr, 0, GENERIC_ALL, nullptr);
     Check(desktop != nullptr, "create isolated desktop");
     wchar_t executable[32768]{}; GetModuleFileNameW(nullptr, executable, 32768);
-    auto command = std::wstring(L"\"") + executable + (attention?L"\" --attention-fixture":handoff?L"\" --handoff-fixture":L"\" --scenario");
+    auto command = std::wstring(L"\"") + executable + (attention?L"\" --attention-fixture":handoff?L"\" --handoff-fixture":restore?L"\" --restore-fixture":L"\" --scenario");
     auto location = std::wstring(L"WinSta0\\") + name;
     STARTUPINFOW startup{}; startup.cb = sizeof(startup); startup.lpDesktop = location.data();
     startup.dwFlags = STARTF_USESTDHANDLES;

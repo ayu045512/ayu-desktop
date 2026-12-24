@@ -32,7 +32,7 @@ struct TaskbarSession::Impl {
                                  HWND_MESSAGE, nullptr, instance, this);
         if(window && systemRecovery){
             edition::Load();
-            const auto storedMode=edition::Read(L"NativeTaskbarMode",1,2);
+            const auto storedMode=edition::Read(L"NativeTaskbarMode",1,3);
             const auto mode=taskbar::NormalizePublicTaskbarMode(storedMode);
             taskbar::maximizedTaskbarMode=mode;
             if(storedMode!=static_cast<unsigned>(mode))edition::Write(L"NativeTaskbarMode",static_cast<unsigned>(mode));
@@ -124,10 +124,10 @@ struct TaskbarSession::Impl {
         // A real Start/Search surface can temporarily have a screen-sized
         // root owner. In explicitly unlocked Classic mode it should not be
         // mistaken for the game itself, or hide the bar just as it is opened.
-        if(unlocked&&native&&edition::compat.load()&&requested.enabled&&requested.transparentTaskbar&&
+        if((unlocked||taskbar::NativeOnly(mode))&&native&&edition::compat.load()&&requested.enabled&&requested.transparentTaskbar&&
            platform::windows::taskbar_start_surface::Active(active))return Owner::Windows;
         const auto detected=foreground::NativeHandoff(active,native,hold);
-        return taskbar::WithManualUnlock(detected,unlocked);
+        return taskbar::ApplyTaskbarMode(detected,mode,unlocked);
     }
     void QueueDockOwnerCheck(){
         if(window&&!dockOwnerPosted)dockOwnerPosted=PostMessageW(window,DockOwnerCheck,0,0)!=FALSE;
@@ -157,13 +157,14 @@ struct TaskbarSession::Impl {
         }
         if(old==next)return;
         if(dismissPreview)platform::windows::taskbar_visibility::DismissClassicTaskbarPreview();
-        const bool nativeReveal=next==Owner::Windows && edition::compat.load() &&
-            taskbar::SelectsNativeTaskbar(taskbar::maximizedTaskbarMode.load());
-        // The large/compact Dock is already hidden during true fullscreen.
+        const bool nativeReveal=next==Owner::Windows &&
+            (taskbar::SelectsNativeTaskbar(taskbar::maximizedTaskbarMode.load()) ||
+             (!edition::compat.load()&&taskbar::editionUnlocked.load()));
+        // The large Dock is already hidden during true fullscreen.
         // Restore Windows first on that direct handoff; avoid waiting for a
         // potentially expensive Dock restack. Ordinary Dock->Windows still
         // retires the Dock first so it cannot overlap the native bar.
-        const bool revealFirst=nativeReveal && old==Owner::Fullscreen;
+        const bool revealFirst=nativeReveal && edition::compat.load() && old==Owner::Fullscreen;
         const bool manualFullscreenReveal=revealFirst&&taskbar::editionUnlocked.load();
         const auto decisionTick=GetTickCount64();
         taskbar::dockOwner=next;FastPoll(false);
@@ -199,6 +200,8 @@ struct TaskbarSession::Impl {
     }
     void Toggle() {
         editionError.clear();
+        // Native-only mode is a persistent choice, not a transient unlock.
+        if(taskbar::NativeOnly(taskbar::maximizedTaskbarMode.load()))return;
         if(systemRecovery && dockRunning && dockRunning()){
             const auto old=taskbar::dockOwner.load();
             taskbar::editionUnlocked=!taskbar::editionUnlocked.load();
@@ -207,8 +210,8 @@ struct TaskbarSession::Impl {
             // application already nominally owns Windows. Recover a lost
             // native surface without needing to toggle the settings switch.
             if(taskbar::editionUnlocked.load() && old==taskbar::DockOwner::Windows &&
-                taskbar::dockOwner.load()==taskbar::DockOwner::Windows && edition::compat.load() &&
-                taskbar::SelectsNativeTaskbar(taskbar::maximizedTaskbarMode.load()))
+                taskbar::dockOwner.load()==taskbar::DockOwner::Windows &&
+                (!edition::compat.load()||taskbar::SelectsNativeTaskbar(taskbar::maximizedTaskbarMode.load())))
                 runtime.RequireAutoHide(false,true);
             return;
         }
@@ -233,12 +236,22 @@ struct TaskbarSession::Impl {
         if(msg["action"]=="toggle")Toggle();
         else if(msg["action"]=="taskbar-mode"){
             const auto legacy=number("native",1);
-            const auto mode=msg.contains("mode")?number("mode",2):legacy>1?3u:legacy;
-            if(mode>2)editionError="invalid";
+            const auto mode=msg.contains("mode")?number("mode",3):legacy>1?4u:legacy;
+            if(mode>3)editionError="invalid";
             else {
                 const auto supported=taskbar::NormalizePublicTaskbarMode(mode);
                 if(!edition::Write(L"NativeTaskbarMode",static_cast<unsigned>(supported)))editionError="save";
-                else {taskbar::maximizedTaskbarMode=supported;UpdateDockOwner();}
+                else {
+                    const auto previous=taskbar::maximizedTaskbarMode.exchange(supported);
+                    if(taskbar::NativeOnly(previous)!=taskbar::NativeOnly(supported)){
+                        taskbar::editionUnlocked=false;
+                        if(taskbar::editionLocked.exchange(false))Apply(requested);
+                    }
+                    const auto old=taskbar::dockOwner.load();
+                    UpdateDockOwner();
+                    if(previous!=supported&&taskbar::NativeOnly(supported)&&old==taskbar::DockOwner::Windows&&
+                       taskbar::dockOwner.load()==taskbar::DockOwner::Windows)runtime.RequireAutoHide(false,true);
+                }
             }
         }
         else if(msg["action"]=="bind")Bind(number("mods",15), number("vk",255),true);
@@ -260,7 +273,7 @@ struct TaskbarSession::Impl {
         const auto status = runtime.Snapshot();
         const auto& p = requested;
         const auto text = nlohmann::json{
-            {"qy",{{"bound",hotSlot!=0},{"mods",mods},{"vk",vk},{"locked",dockRunning&&dockRunning()?!taskbar::editionUnlocked.load():taskbar::editionLocked.load()},{"automatic",dockRunning&&dockRunning()},{"maximizedTaskbarMode",static_cast<unsigned>(taskbar::maximizedTaskbarMode.load())},{"nativeTaskbarMode",taskbar::SelectsNativeTaskbar(taskbar::maximizedTaskbarMode.load())},{"dockOwns",taskbar::dockOwner.load()==taskbar::DockOwner::Dock},
+            {"qy",{{"bound",hotSlot!=0},{"mods",mods},{"vk",vk},{"locked",!taskbar::NativeOnly(taskbar::maximizedTaskbarMode.load())&&(dockRunning&&dockRunning()?!taskbar::editionUnlocked.load():taskbar::editionLocked.load())},{"automatic",dockRunning&&dockRunning()},{"maximizedTaskbarMode",static_cast<unsigned>(taskbar::maximizedTaskbarMode.load())},{"nativeTaskbarMode",taskbar::SelectsNativeTaskbar(taskbar::maximizedTaskbarMode.load())},{"dockOwns",taskbar::dockOwner.load()==taskbar::DockOwner::Dock},
                     {"error",editionError},{"launch",edition::launch.load()},{"widgets",edition::widgets.load()},
                     {"launchAlpha",edition::launchAlpha.load()},{"widgetAlpha",edition::widgetAlpha.load()},
                     {"blur",edition::blur.load()}}},

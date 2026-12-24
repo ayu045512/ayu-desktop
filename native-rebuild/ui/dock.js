@@ -43,7 +43,7 @@ export function validDockState(message) {
   const keys=['version','type','enabled','running','material','reflection','systemTray',
     'iconScale','position','bottomOffset','iconSpacing','pinned','added',
     'materialStatus','loadStatus','error','result','saved'];
-  const optional=['screen','screenCount','screenNames','reflectionRatio','reflectionTransparency','showRunning','runningPreview','animation','animateRestore','animateLaunch','animateClose','animationDuration','showStartMenu','launchpadEnabled','edge','showNotificationArea','summonEnabled','summonMode','summonShortcutCode','summonHotkeyRegistered','visibleItems','layersVisible','missingIcons','iconCachePaths','launchpadScale','launchpadIconScale','launchpadSpacingX','launchpadSpacingY','launchpadList','launchpadShowNames','launchpadMaximized','launchpadRemoved','positionMode','positionOffset','compactOpacity','compactIconSpacing'];
+  const optional=['screen','screenCount','screenNames','reflectionRatio','reflectionTransparency','showRunning','runningPreview','animation','animateRestore','animateLaunch','animateClose','animationDuration','showStartMenu','launchpadEnabled','edge','showNotificationArea','summonEnabled','summonMode','summonShortcutCode','summonHotkeyRegistered','visibleItems','layersVisible','missingIcons','iconCachePaths','launchpadScale','launchpadIconScale','launchpadSpacingX','launchpadSpacingY','launchpadList','launchpadShowNames','launchpadMaximized','launchpadRemoved','positionMode','positionOffset'];
   return !!message&&typeof message==='object'&&!Array.isArray(message)&&
     keys.every(key=>Object.hasOwn(message,key))&&Object.keys(message).every(key=>keys.includes(key)||optional.includes(key))&&
     message.version===1&&message.type==='dock-state'&&
@@ -52,8 +52,7 @@ export function validDockState(message) {
     (message.screen===undefined||inRange(message.screen,0,64))&&
     (message.screenCount===undefined||inRange(message.screenCount,0,64))&&
     (!Object.hasOwn(message,'screenNames')||validScreenNames(message.screenNames,message.screenCount))&&
-    (message.compactIconSpacing===undefined||inRange(message.compactIconSpacing,0,24))&&
-    ['reflectionRatio','reflectionTransparency','compactOpacity'].every(key=>!Object.hasOwn(message,key)||inRange(message[key],0,100))&&
+    ['reflectionRatio','reflectionTransparency'].every(key=>!Object.hasOwn(message,key)||inRange(message[key],0,100))&&
     (!Object.hasOwn(message,'summonEnabled')||typeof message.summonEnabled==='boolean')&&
     (!Object.hasOwn(message,'summonMode')||validDockSummonMode(message.summonMode))&&
     (!Object.hasOwn(message,'summonHotkeyRegistered')||typeof message.summonHotkeyRegistered==='boolean')&&
@@ -273,7 +272,12 @@ export function dockPage(state,tab='dock') {
   const [positionLabel,firstOffset,lastOffset]=positionLabels(edge);
   const positionOptions=[['center',t('居中','Center')],['left',firstOffset],['right',lastOffset]];
   const body=tab==='dock'?
-    settingsGroup(`<div class="setting-row"><label for="ayu-taskbar-mode">窗口最大化时显示</label><select id="ayu-taskbar-mode"><option value="native">Windows 任务栏</option><option value="none" ${document.documentElement.dataset.ayuTaskbarMode==="none"?"selected":""}>\u4e0d\u663e\u793a\u4efb\u4f55\u4efb\u52a1\u680f</option></select></div>`,t('任务栏模式','Taskbar mode'))+
+    settingsGroup(`<div class="setting-row"><label for="ayu-taskbar-mode">${t('任务栏模式','Taskbar mode')}</label><select id="ayu-taskbar-mode" aria-describedby="ayu-taskbar-mode-help">${[['native',t('智能切换模式','Smart switching')],['windows',t('Windows 原生模式','Windows native mode')],['none',t('大 Dock 模式','Large Dock mode')]].map(([value,label])=>`<option value="${value}" ${(document.documentElement.dataset.ayuTaskbarMode??'native')===value?'selected':''}>${label}</option>`).join('')}</select></div>
+    <div id="ayu-taskbar-mode-help" class="ayu-taskbar-mode-help">
+      <p><strong>${t('智能切换','Smart switching')}</strong>：${t('桌面显示大 Dock，最大化窗口时显示 Windows 原生任务栏。','Large Dock on the desktop; Windows taskbar when a window is maximized.')}</p>
+      <p><strong>${t('Windows 原生','Windows native')}</strong>：${t('始终使用 Windows 原生任务栏，不需要快捷键解锁。','Always use the Windows taskbar; no unlock shortcut needed.')}</p>
+      <p><strong>${t('大 Dock','Large Dock')}</strong>：${t('桌面显示大 Dock，最大化窗口时不显示任何任务栏。','Large Dock on the desktop; no taskbar when a window is maximized.')}</p>
+    </div>`,t('任务栏模式','Taskbar mode'))+
     appearance(`<div class="setting-row">${rangeControl('dock-icon-scale',t('图标大小','Icon size'),state.dock.iconScale,50,120,'%',disabled)}</div>`+
     `<div class="setting-row">${rangeControl('dock-icon-spacing',t('图标间距','Icon spacing'),state.dock.iconSpacing??10,4,24,' px',disabled)}</div>`)+
     settingsGroup(`<div class="setting-row"><label for="dock-edge">${t('Dock栏位置','Dock position')}</label><select id="dock-edge" aria-label="${t('Dock栏位置','Dock position')}" ${disabled?'disabled':''}>${dockEdges().map(([value,label])=>`<option value="${value}" ${edge===value?'selected':''}>${label}</option>`).join('')}</select></div>`+

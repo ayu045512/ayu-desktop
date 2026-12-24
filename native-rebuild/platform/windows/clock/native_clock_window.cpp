@@ -103,9 +103,9 @@ void NativeClockWindow::Stop() {
         DestroyWindow(closing);
         window_=nullptr;
     }
-    renderer_.reset();
     acrylicCanvas_.reset();
     acrylicBackground_ = {};
+    renderer_.reset();
     snapEdges_=0;snapSource_=nullptr;
     suspended_=false;
 }
@@ -132,7 +132,7 @@ void NativeClockWindow::Resume() {
     renderer_=std::make_unique<ClockRenderer>();
     if(!renderer_->Initialize()) { renderer_.reset(); return; }
     suspended_=false;
-    if(!Paint()) { suspended_=true; renderer_.reset(); return; }
+    if(!Paint()) { suspended_=true; ForgetAcrylicWindow(window_);acrylicCanvas_.reset();acrylicBackground_={};renderer_.reset();return; }
     ShowAtDesktopLevel(window_);
     ArmRefreshTimer();
 }
@@ -170,7 +170,7 @@ bool NativeClockWindow::Paint() {
     ClockBitmap bitmap;
     auto look=resize_ ? resize_->preview : appearance_;
     edition::Pane(window_,look.material==clock::kMaterialAcrylic,look.material==clock::kMaterialFrosted);
-    if(edition::compat.load() && look.material!=clock::kMaterialNone)look.material=clock::kMaterialAcrylic;
+    if(edition::DrawnGlass(look.material==clock::kMaterialFrosted) && look.material!=clock::kMaterialNone)look.material=clock::kMaterialAcrylic;
     const bool acrylic=look.material==clock::kMaterialAcrylic;
     renderer_->SetGlassScope(glassScope_);
     if(!renderer_->Render(style_,look,time,dpi_,bitmap,true)) return false;
@@ -296,7 +296,7 @@ void NativeClockWindow::EndResize(bool accept) {
 }
 
 void NativeClockWindow::UpdateMaterial(float cornerRadius) {
-    if(edition::compat.load() || appearance_.material==clock::kMaterialNone || appearance_.material==clock::kMaterialAcrylic) {
+    if(edition::DrawnGlass(appearance_.material==clock::kMaterialFrosted) || appearance_.material==clock::kMaterialNone || appearance_.material==clock::kMaterialAcrylic) {
         if(material_.State()!=WidgetMaterialState::Detached) material_.Detach();
         return;
     }
@@ -430,10 +430,10 @@ LRESULT CALLBACK NativeClockWindow::WindowProc(HWND window,UINT message,WPARAM w
     case LumeMaterialStatusChangedMessage: self->Paint(); return 0;
     case edition::Refresh: self->Paint(); return 0;
     case LumeAcrylicChangedMessage:
-        if((edition::compat.load()||self->appearance_.material==clock::kMaterialAcrylic)) self->Paint();
+        if((edition::compat.load()||self->appearance_.material==clock::kMaterialLiquid||self->appearance_.material==clock::kMaterialAcrylic)) self->Paint();
         return 0;
     case WM_SETTINGCHANGE:
-        if(wparam==SPI_SETDESKWALLPAPER&&(edition::compat.load()||self->appearance_.material==clock::kMaterialAcrylic))
+        if(wparam==SPI_SETDESKWALLPAPER&&(edition::compat.load()||self->appearance_.material==clock::kMaterialLiquid||self->appearance_.material==clock::kMaterialAcrylic))
             InvalidateAcrylicWallpaper();
         break;
     case WM_DISPLAYCHANGE: self->Paint(); return 0;
@@ -480,7 +480,7 @@ LRESULT CALLBACK NativeClockWindow::WindowProc(HWND window,UINT message,WPARAM w
             RECT moving{position.x,position.y,position.x+self->size_.cx,position.y+self->size_.cy};
             SendMessageW(window,WM_MOVING,0,reinterpret_cast<LPARAM>(&moving));
             SetWindowPos(window,nullptr,moving.left,moving.top,0,0,SWP_NOACTIVATE|SWP_NOSIZE|SWP_NOZORDER);
-            if((edition::compat.load()||self->appearance_.material==clock::kMaterialAcrylic)) self->Paint();
+            if((edition::compat.load()||self->appearance_.material==clock::kMaterialLiquid||self->appearance_.material==clock::kMaterialAcrylic)) self->Paint();
         }
         return 0;
     case WM_MOVING:

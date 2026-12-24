@@ -20,7 +20,7 @@ jobs:
       - name: Test user-facing documentation and diagnostics
         shell: pwsh
         run: |
-          node --test native-rebuild/ui/tests/usage-guide.test.js native-rebuild/ui/tests/diagnostics.test.js native-rebuild/ui/tests/island-notifications.test.js native-rebuild/ui/tests/account.test.js native-rebuild/ui/tests/ui-staging.test.js native-rebuild/ui/tests/native-clock.test.js native-rebuild/ui/tests/music-gallery-sources.test.js native-rebuild/ui/tests/native-organizer.test.js native-rebuild/ui/tests/organizer-archive-settings.test.js native-rebuild/ui/tests/catalog-settings.test.js native-rebuild/ui/tests/application-settings.test.js native-rebuild/ui/tests/privacy-boundaries.test.js native-rebuild/ui/tests/native-weather.test.js
+          node --test native-rebuild/ui/tests/dock-compact.test.js native-rebuild/ui/tests/glass-settings-protocol.test.js native-rebuild/ui/tests/usage-guide.test.js native-rebuild/ui/tests/diagnostics.test.js native-rebuild/ui/tests/island-notifications.test.js native-rebuild/ui/tests/account.test.js native-rebuild/ui/tests/ui-staging.test.js native-rebuild/ui/tests/native-clock.test.js native-rebuild/ui/tests/music-gallery-sources.test.js native-rebuild/ui/tests/native-organizer.test.js native-rebuild/ui/tests/organizer-archive-settings.test.js native-rebuild/ui/tests/catalog-settings.test.js native-rebuild/ui/tests/application-settings.test.js native-rebuild/ui/tests/privacy-boundaries.test.js native-rebuild/ui/tests/native-weather.test.js
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python edition/test_usage_guide.py
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

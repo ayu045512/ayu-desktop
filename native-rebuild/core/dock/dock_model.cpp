@@ -135,6 +135,10 @@ bool InstallSubfolder(const std::string& target, const std::string& running) {
     if (folder.empty() || running.size() <= folder.size() + 1 || running.compare(0, folder.size(), folder) != 0 ||
         (running[folder.size()] != '\\' && running[folder.size()] != '/')) return false;
     if (FolderKey(running) == folder) return false;
+    // Steam's library contains independently installed applications, not its own UI.
+    const auto relative = running.substr(folder.size() + 1);
+    const auto child = relative.substr(0, relative.find_first_of("\\/"));
+    if (target.substr(folder.size() + 1) == "steam.exe" && child == "steamapps") return false;
     std::size_t parts = 0;
     for (const char c : folder) parts += c == '\\' || c == '/';
     if (parts < 2) return false;  // "c:\\x" or a root
@@ -202,8 +206,6 @@ bool Valid(const Preferences& value, const TextKey& pathKey) {
     return ValidScreen(value) && value.iconScale >= MinIconScale && value.iconScale <= MaxIconScale &&
            value.reflectionRatio >= 0 && value.reflectionRatio <= 100 &&
            value.reflectionTransparency >= 0 && value.reflectionTransparency <= 100 &&
-           value.compactOpacity >= 0 && value.compactOpacity <= 100 &&
-           value.compactIconSpacing >= 0 && value.compactIconSpacing <= 24 &&
            value.animationDuration>=50 && value.animationDuration<=2000 &&
            value.launchpadScale>=MinLaunchpadScale&&value.launchpadScale<=MaxLaunchpadScale&&
            value.launchpadIconScale>=MinLaunchpadIconScale&&value.launchpadIconScale<=MaxLaunchpadIconScale&&
@@ -293,7 +295,6 @@ bool Encode(const Preferences& value, std::string& output) {
                          {"position", value.position}, {"positionMode", value.positionMode}, {"positionOffset", value.positionOffset},
                          {"edge", static_cast<int>(value.edge)}, {"showStartMenu", value.showStartMenu}, {"launchpadEnabled", value.launchpadEnabled},
                          {"bottomOffset", value.bottomOffset}, {"iconSpacing", value.iconSpacing},
-                         {"compactOpacity", value.compactOpacity}, {"compactIconSpacing", value.compactIconSpacing},
                          {"lumeVisible", value.lumeVisible}, {"lumePosition", value.lumePosition},
                          {"pinned", value.pinned}, {"added", value.added}, {"order", value.order},
                          {"collections", collections}, {"dockCollections", value.dockCollections}};
@@ -348,6 +349,10 @@ bool Decode(const std::string& input, Preferences& output, const TextKey& pathKe
             optional += json.contains(key) ? 1 : 0;
         if (json.size() != 5u + optional || !json.contains("version") || json.at("version") != 1 ||
             !json.at("enabled").is_boolean() || !json.at("frosted").is_boolean()) return false;
+        // Retired compact settings are accepted only to migrate existing v1 files.
+        for (const auto& legacy : {std::pair{"compactOpacity", 100}, std::pair{"compactIconSpacing", 24}})
+            if (json.contains(legacy.first) && (!json.at(legacy.first).is_number_integer() ||
+                json.at(legacy.first)<0 || json.at(legacy.first)>legacy.second)) return false;
         Preferences value;
         value.enabled = json.at("enabled").get<bool>();
         value.frosted = json.at("frosted").get<bool>();
@@ -431,8 +436,6 @@ bool Decode(const std::string& input, Preferences& output, const TextKey& pathKe
                                   std::pair{"launchpadIconScale", &value.launchpadIconScale},
                                   std::pair{"launchpadSpacingX", &value.launchpadSpacingX},
                                   std::pair{"launchpadSpacingY", &value.launchpadSpacingY},
-                                  std::pair{"compactOpacity", &value.compactOpacity},
-                                  std::pair{"compactIconSpacing", &value.compactIconSpacing},
                                   std::pair{"bottomOffset", &value.bottomOffset},
                                   std::pair{"iconSpacing", &value.iconSpacing}}) {
             if (!json.contains(field.first)) continue;

@@ -47,7 +47,7 @@ window.addEventListener("load",async()=>{
   q('[data-settings-section=guide]').click();
   await tick(150);
   check(active()&&!active().hidden&&active().dataset.guideLanguage==="zh-CN","Chinese guide panel open");
-  check(guide().includes("Windows 任务栏或不显示任何任务栏")&&!guide().includes("紧凑 Dock"),"current taskbar modes");
+  check(guide().includes("智能切换模式、Windows 原生模式或大 Dock 模式")&&!guide().includes("紧凑 Dock"),"current taskbar modes");
   check(guide().includes("确认文件名后自动归类并移动")&&guide().includes("关闭时，新项目留在桌面"),"automatic and manual mode");
   check(guide().includes("不要公开上传完整报告"),"diagnostics privacy");
   check(active().querySelectorAll("details").length===6,"six guide sections");
@@ -63,7 +63,7 @@ window.addEventListener("load",async()=>{
   settings={...settings,revision:2,language:"en"};
   receive(settings);
   await tick(100);
-  check(active().dataset.guideLanguage==="en"&&guide().includes("Windows taskbar or No taskbar")&&!guide().includes("Compact Dock"),"English guide updates");
+  check(active().dataset.guideLanguage==="en"&&guide().includes("Smart switching, Windows native mode and Large Dock mode")&&!guide().includes("Compact Dock"),"English guide updates");
   check(guide().includes("Do not upload full reports publicly"),"English diagnostic privacy");
   result.push("PASS");done();
  }catch(error){result.push("ERROR "+error.stack);done()}

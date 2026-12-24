@@ -45,11 +45,16 @@ std::vector<dock::ProgramWindow> ProgramWindows();
 std::vector<dock::ProgramWindow> ProgramWindowsFor(const std::string& executable);
 // Restores and focuses a window; a window already in front is minimized.
 bool ActivateWindow(std::uint64_t handle, bool animateActivation = false);
+// Requests the standard nonblocking minimize for a selected HWND. A true
+// result means the iconic state is already observed; queued work may follow.
+bool MinimizeFromDock(HWND window, bool animate);
 // Owned dialog/pop-up focus counts for its taskbar window, but another
 // independent window of the same process does not.
 bool OwnsForegroundWindow(HWND window, HWND foreground);
 // Selecting a preview always restores/focuses; it never toggles minimization.
 bool FocusWindow(std::uint64_t handle);
+// A newer intentional Dock action supersedes any deferred restore check.
+void CancelPendingWindowRestore();
 // True when `path` is the Recycle Bin, or a shortcut to it.
 bool IsRecycleBin(const std::string& path);
 // Accepts existing, real local targets. Managed Shell shortcuts and drive roots

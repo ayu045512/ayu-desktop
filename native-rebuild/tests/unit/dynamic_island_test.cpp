@@ -2244,6 +2244,20 @@ void Scenario(){
             Check(barPixels>=px(6),"standard paused spectrum retains upright bars instead of corner dots");
             SaveFrame(paused,L"shape-standard-paused.png");
             IslandPreviewRenderer renderer;
+            {
+                IslandDisplay transparentGlass;transparentGlass.material=IslandMaterial::Liquid;
+                IslandPreviewFrame blank;blank.width=64;blank.height=64;blank.cornerRadius=32;blank.topOffset=30;
+                blank.pixels={64,64,std::vector<std::uint32_t>(64*64)};
+                const auto scene=renderer.Render(blank,transparentGlass,{});
+                Check(scene.width==960&&scene.height==300,"liquid preview composites the CPU panel into the illustrative scene");
+                if(scene.pixels.size()==960u*300u){
+                    const auto center=scene.pixels[62u*960u+480u];
+                    const auto corner=scene.pixels[30u*960u+448u];
+                    Check(corner==0xff242f2eu&&center!=corner&&
+                          std::abs(int((center>>16)&255)-36)<55&&std::abs(int((center>>8)&255)-47)<55,
+                          "liquid preview preserves the sample background and only lightly tints its rounded interior");
+                }
+            }
             wchar_t samplePath[32768]{};
             const DWORD sampleLength=GetEnvironmentVariableW(L"LUME_ISLAND_PREVIEW_SAMPLES",samplePath,32768);
             const auto sampleDirectory=sampleLength&&sampleLength<32768?std::filesystem::path(samplePath):std::filesystem::path{};
@@ -2272,7 +2286,7 @@ void Scenario(){
                 Check(preview.pixels.pixels==afterMedia.pixels.pixels,"sample preview is independent of desktop media and lyrics");
                 window.Update({playing,L"",L"",0,false,false,false});
                 const auto scene=renderer.Render(preview,choice,{});
-                Check(scene.width==960&&scene.height==300,"shared material shader produces a complete native preview scene");
+                Check(scene.width==960&&scene.height==300,"shared material renderer produces a complete native preview scene");
                 if(size==IslandSize::Standard&&shape==IslandShape::Standard)SaveFrame(scene,
                     material==IslandMaterial::None?L"preview-native-black.png":material==IslandMaterial::Liquid?L"preview-native-liquid.png":L"preview-native-frosted.png");
                 const auto url=IslandPreviewRenderer::PngDataUrl(scene);

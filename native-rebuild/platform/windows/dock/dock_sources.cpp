@@ -333,14 +333,49 @@ namespace {
 bool BringForward(HWND window, bool animateActivation = false);
 bool IsWeixinExecutable(const std::string& executable);
 bool TencentMessenger(const std::string& executable);
+struct PendingRestore {
+    UINT_PTR timer=0;
+    HWND root=nullptr,target=nullptr;
+    DWORD rootThread=0,rootPid=0,targetThread=0,targetPid=0;
+};
+thread_local PendingRestore pendingRestore;
+void CancelRestoreCheck() {
+    if(pendingRestore.timer)KillTimer(nullptr,pendingRestore.timer);
+    pendingRestore={};
+}
+bool SameWindow(HWND window,DWORD expectedThread,DWORD expectedPid) {
+    DWORD pid=0;
+    return expectedThread&&GetWindowThreadProcessId(window,&pid)==expectedThread&&pid==expectedPid;
+}
+void CALLBACK VerifyRestore(HWND,UINT,UINT_PTR timer,DWORD) {
+    if(timer!=pendingRestore.timer)return;
+    const auto request=pendingRestore;
+    CancelRestoreCheck(); // one shot only
+    const auto foreground=GetForegroundWindow();
+    if(!OwnsForegroundWindow(request.root,foreground)||
+       !SameWindow(request.root,request.rootThread,request.rootPid)||
+       !SameWindow(request.target,request.targetThread,request.targetPid))return;
+    // Already in this foreground family, but Windows left it minimized.
+    // Retry once without activating; a later foreground change must not be stolen.
+    for(const HWND window:{request.root,request.target}){
+        if(!OwnsForegroundWindow(request.root,GetForegroundWindow()))break;
+        if(IsWindowVisible(window)&&IsIconic(window)&&!IsHungAppWindow(window))
+            ShowWindowAsync(window,SW_SHOWNOACTIVATE);
+        if(request.root==request.target)break;
+    }
+}
+}
 bool MinimizeFromDock(HWND window, bool animate) {
+    CancelRestoreCheck(); // honor a newer intentional click
     // A foreign-thread ShowWindow can minimize without a transition on the window's GUI thread.
-    if (animate && PostMessageW(window, WM_SYSCOMMAND, SC_MINIMIZE, 0)) return true;
-    ShowWindow(window, SW_MINIMIZE);
-    return true;
+    // A denied or queued request is not confirmation of the resulting state.
+    if (!(animate && PostMessageW(window,WM_SYSCOMMAND,SC_MINIMIZE,0)))
+        ShowWindowAsync(window,SW_MINIMIZE);
+    return IsIconic(window)!=FALSE;
 }
-}
+void CancelPendingWindowRestore() { CancelRestoreCheck(); }
 bool FocusWindow(std::uint64_t handle) {
+    CancelRestoreCheck();
     const auto window = reinterpret_cast<HWND>(handle);
     return IsWindow(window) && BringForward(window);
 }
@@ -359,36 +394,40 @@ bool ActivateWindow(std::uint64_t handle, bool animateActivation) {
 }
 
 namespace {
-// Brings a window forward, preferring the popup the program last used (a
-// launcher's real UI is often an owned window). Returns whether the window
-// is now on screen; false means it could not even be restored (for example
-// an elevated program), so the caller may start the program instead.
+// Bring the existing window forward without waiting on the foreign UI
+// thread. Foreground ownership and leaving the minimized state are distinct.
 bool BringForward(HWND window, bool animateActivation) {
+    CancelRestoreCheck();
     if (!IsWindow(window)||!IsWindowVisible(window)||IsHungAppWindow(window))return false;
-    HWND target = GetLastActivePopup(window);
-    if (!target || !IsWindowVisible(target) || !IsWindowEnabled(target)) target = window;
-    if (animateActivation && (IsIconic(window) || IsIconic(target) || GetForegroundWindow() != target)) {
-        // Prepare both minimized and background windows before their native activation.
-        SendMessageTimeoutW(window, dock_animation::ActivatedMessage(), 0, 0, SMTO_ABORTIFHUNG, 200, nullptr);
-    }
-    const auto restore = [animateActivation](HWND hwnd) {
-        if (!IsIconic(hwnd)) return;
-        // Let the app's own UI thread perform its restore, as with a title-bar command.
-        if (animateActivation) {
-            SendMessageTimeoutW(hwnd, WM_SYSCOMMAND, SC_RESTORE, 0, SMTO_ABORTIFHUNG, 250, nullptr);
-            if (!IsIconic(hwnd)) return;
-        }
-        ShowWindowAsync(hwnd, SW_RESTORE);
+    HWND target=GetLastActivePopup(window);
+    if (!target||!IsWindowVisible(target)||!IsWindowEnabled(target))target=window;
+    const bool restoring=IsIconic(window)||IsIconic(target);
+    if (animateActivation&&(restoring||GetForegroundWindow()!=target))
+        PostMessageW(window,dock_animation::ActivatedMessage(),0,0);
+    const auto restore=[](HWND hwnd) {
+        if (!IsIconic(hwnd))return;
+        // Submit only one restore: a queued second SW_RESTORE could
+        // normalize a window that the first request restored maximized.
+        if (!ShowWindowAsync(hwnd,SW_RESTORE))
+            PostMessageW(hwnd,WM_SYSCOMMAND,SC_RESTORE,0);
     };
     restore(window);
-    if (target != window) restore(target);
-    if (SetForegroundWindow(target) || GetForegroundWindow() == target) return true;
-    // Keep the app's input queue independent, even under foreground lock.
-    // A slow owner must never stall Explorer or another application's input.
-    FLASHWINFO attention{sizeof(attention),target,FLASHW_TRAY,2,0};
-    FlashWindowEx(&attention);
-    if (GetForegroundWindow() == target || GetAncestor(GetForegroundWindow(), GA_ROOTOWNER) == window) return true;
-    return IsWindowVisible(target) && !IsIconic(target) && !IsIconic(window);
+    if (target!=window)restore(target);
+    const bool activated=SetForegroundWindow(target)!=FALSE;
+    if (!activated&&!OwnsForegroundWindow(window,GetForegroundWindow())) {
+        FLASHWINFO attention{sizeof(attention),target,FLASHW_TRAY,2,0};
+        FlashWindowEx(&attention);
+    }
+    const bool restored=IsWindowVisible(target)&&!IsIconic(target)&&!IsIconic(window);
+    if (restoring&&!restored) {
+        pendingRestore.root=window;
+        pendingRestore.target=target;
+        pendingRestore.rootThread=GetWindowThreadProcessId(window,&pendingRestore.rootPid);
+        pendingRestore.targetThread=GetWindowThreadProcessId(target,&pendingRestore.targetPid);
+        pendingRestore.timer=SetTimer(nullptr,0,65,VerifyRestore);
+        if (!pendingRestore.timer)pendingRestore={};
+    }
+    return restored;
 }
 }  // namespace
 

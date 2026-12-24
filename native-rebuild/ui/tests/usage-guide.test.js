@@ -4,7 +4,7 @@ import {usageGuideMarkup} from '../usage-guide.js';
 
 test('offline usage text accurately describes taskbar options and archive behaviour',()=>{
   const zh=usageGuideMarkup('zh-CN');
-  assert.match(zh,/最大化选择 Windows 任务栏或不显示任何任务栏/);
+  assert.match(zh,/智能切换模式、Windows 原生模式或大 Dock 模式/);
   assert.doesNotMatch(zh,/紧凑 Dock/);
   assert.match(zh,/确认文件名后自动归类并移动/);
   assert.match(zh,/关闭时，新项目留在桌面/);
@@ -13,7 +13,7 @@ test('offline usage text accurately describes taskbar options and archive behavi
   assert.match(zh,/移除图标不等于删除源文件/);
 
   const en=usageGuideMarkup('en');
-  assert.match(en,/Windows taskbar or No taskbar for maximized windows/);
+  assert.match(en,/Smart switching, Windows native mode and Large Dock mode/);
   assert.doesNotMatch(en,/Compact Dock/);
   assert.match(en,/classified and moved after naming/);
   assert.match(en,/new items stay on the desktop/);

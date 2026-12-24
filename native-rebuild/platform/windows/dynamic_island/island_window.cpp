@@ -414,8 +414,8 @@ struct IslandWindow::Impl {
         if(targetMonitor){info.rcMonitor=targetMonitor->bounds;info.rcWork=targetMonitor->work;info.dwFlags=targetMonitor->primary?MONITORINFOF_PRIMARY:0;return true;}
         return GetMonitorInfoW(MonitorFromPoint({0,0},MONITOR_DEFAULTTOPRIMARY),&info)!=FALSE;
     }
-    bool Glass() const { return !edition::compat.load() && (display.material == IslandMaterial::Liquid || display.material == IslandMaterial::Frosted); }
-    bool Acrylic() const { return display.material!=IslandMaterial::None && (edition::compat.load() || display.material == IslandMaterial::Acrylic); }
+    bool Glass() const { return !edition::DrawnGlass(true) && display.material == IslandMaterial::Frosted; }
+    bool Acrylic() const { return display.material!=IslandMaterial::None && (edition::DrawnGlass(display.material == IslandMaterial::Frosted) || display.material == IslandMaterial::Acrylic); }
     bool AboveApplications() const { return display.topmost || transientLayer; }
     bool Attached() const {return display.shape==IslandShape::Standard;}
     bool Wanted() const { return !suppressed; }  // The idle pill always shows.
@@ -3283,7 +3283,7 @@ struct IslandWindow::Impl {
         menuOpen = true;
         KillTimer(hwnd, CollapseTimer);
         const bool frosted = display.material == IslandMaterial::Frosted, none = display.material == IslandMaterial::None;
-        const UINT command = LumeWidgetMenu::ShowIsland(hwnd, at, frosted, none, editCountdown, true, Acrylic());
+        const UINT command = LumeWidgetMenu::ShowIsland(hwnd, at, frosted, none, editCountdown, true, display.material==IslandMaterial::Acrylic);
         menuOpen = false;
         Gdiplus::GdiplusShutdown(token);
         using dynamic_island::Action;

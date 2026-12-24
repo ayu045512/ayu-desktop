@@ -198,8 +198,8 @@ struct DockSession::Impl {
     std::string collectionId;
     std::string popupId;
     bool stopped = false, applying = false, ready = false, gameIdle = false;
+    bool previousNativeOnly=false;
     bool choosingLaunchpadArchive = false;
-    std::vector<std::string> gamePrograms;
     struct PendingMenu {
         UINT_PTR token;
         HWND owner;
@@ -587,17 +587,12 @@ struct DockSession::Impl {
         look.bottomOffset = value.bottomOffset;
         look.edge = value.edge;
         look.followTaskbarOwner = !options.verification;
+        look.verificationMonitorGeometry = options.verification && static_cast<bool>(options.monitors);
         const auto mode=taskbar::NormalizePublicTaskbarMode(static_cast<unsigned>(taskbar::maximizedTaskbarMode.load()));
-        look.nativeHandoff = look.followTaskbarOwner && taskbar::SelectsNativeTaskbar(mode);
+        look.nativeHandoff = look.followTaskbarOwner && mode==taskbar::MaximizedTaskbarMode::Native;
         look.keepDesktopDock = look.followTaskbarOwner && mode==taskbar::MaximizedTaskbarMode::Hidden;
-        // Direct isolated DockWindow fixtures can still exercise its shared renderer.
-        look.taskbarForeground = false;
-        look.reserveCompactWorkArea = false;
         look.hideWhenNativeTaskbarUnlocked = !options.verification;
-        look.gamePrograms = gamePrograms;
         look.iconSpacing = value.iconSpacing;
-        look.compactOpacity = value.compactOpacity;
-        look.compactIconSpacing = value.compactIconSpacing;
         return look;
     }
     static void ResetLook(dock::Preferences& value) {
@@ -619,8 +614,6 @@ struct DockSession::Impl {
         value.positionOffset = dock::DefaultPositionOffset;
         value.bottomOffset = dock::DefaultBottomOffset;
         value.iconSpacing = dock::DefaultIconSpacing;
-        value.compactOpacity = dock::DefaultCompactOpacity;
-        value.compactIconSpacing = dock::DefaultCompactIconSpacing;
         value.launchpadScale=dock::DefaultLaunchpadScale;
         value.launchpadIconScale=dock::DefaultLaunchpadIconScale;
         value.launchpadSpacingX=value.launchpadSpacingY=dock::DefaultLaunchpadSpacing;
@@ -663,7 +656,6 @@ struct DockSession::Impl {
             {"position", prefs.position},
             {"positionMode",prefs.positionMode==dock::PositionLeft?"left":prefs.positionMode==dock::PositionRight?"right":"center"},
             {"positionOffset",prefs.positionOffset}, {"bottomOffset", prefs.bottomOffset}, {"iconSpacing", prefs.iconSpacing},
-            {"compactOpacity",prefs.compactOpacity},{"compactIconSpacing",prefs.compactIconSpacing},
             {"edge", dock::EdgeName(prefs.edge)}, {"showStartMenu", prefs.showStartMenu}, {"launchpadEnabled", prefs.launchpadEnabled},
             {"pinned", prefs.pinned.size()}, {"added", prefs.added.size()},
             {"materialStatus", MaterialStatus(ActiveDock().MaterialState())}, {"loadStatus", load}, {"error", error},
@@ -772,8 +764,13 @@ struct DockSession::Impl {
             if (dock::MotionKey(items[i]) == key) return i;
         return DockWindow::None;
     }
+    bool NativeOnly() const { return !options.verification&&taskbar::NativeOnly(taskbar::maximizedTaskbarMode.load()); }
     bool Refresh(bool force = false) {
         if (!ready) return false;
+        if(previousNativeOnly!=NativeOnly()){
+            previousNativeOnly=NativeOnly();
+            UpdateSummonTriggers(true);
+        }
         if (gameIdle && !force && !summoned) return true;
         bool inventoryChanged = false;
         const auto now = GetTickCount64();
@@ -829,7 +826,7 @@ struct DockSession::Impl {
         return true;
     }
     bool WantsEdgeSummon() const {
-        return ready && helper && !stopped && !gameIdle && !summonCapturing && prefs.enabled && prefs.summonEnabled &&
+        return ready && helper && !stopped && !gameIdle && !summonCapturing && !NativeOnly() && prefs.enabled && prefs.summonEnabled &&
             prefs.summonMode == dock::SummonMode::Edge;
     }
     bool WatchPointer() {
@@ -893,7 +890,7 @@ struct DockSession::Impl {
         StopTapWatch();
         summonHotkeyRegistered = false;
         const auto code = prefs.summonShortcutCode;
-        if (!prefs.enabled || !prefs.summonEnabled || (prefs.summonMode == dock::SummonMode::Shortcut && !code)) EndSummon();
+        if (NativeOnly() || !prefs.enabled || !prefs.summonEnabled || (prefs.summonMode == dock::SummonMode::Shortcut && !code)) EndSummon();
         if (WantsEdgeSummon()) {
             if (resetEdge || !watchingPointer) ResetSummonEdge();
             WatchPointer();
@@ -901,7 +898,7 @@ struct DockSession::Impl {
         }
         CancelEdgeSummon();
         if (!summoned) StopPointerWatch();
-        if (!helper || !ready || !prefs.enabled || !prefs.summonEnabled || !code || summonCapturing ||
+        if (!helper || !ready || !prefs.enabled || !prefs.summonEnabled || !code || summonCapturing || NativeOnly() ||
             prefs.summonMode != dock::SummonMode::Shortcut) return;
         if (dock::DoubleTapSummonKey(code)) {
             watchingTap=SetTimer(helper,SummonKeyTimer,16,nullptr)!=0;
@@ -930,7 +927,7 @@ struct DockSession::Impl {
         summoned = true;
     }
     void BeginShortcutSummon() {
-        if (stopped || summonCapturing || !prefs.enabled || !prefs.summonEnabled ||
+        if (stopped || summonCapturing || !prefs.enabled || !prefs.summonEnabled || NativeOnly() ||
             prefs.summonMode != dock::SummonMode::Shortcut || !prefs.summonShortcutCode || !summonHotkeyRegistered) return;
         if (summoned) {
             EndSummon();
@@ -1389,6 +1386,7 @@ struct DockSession::Impl {
     }
     void Activate(std::size_t index) {
         if (index >= items.size()) return;
+        dock_sources::CancelPendingWindowRestore();
         const auto item = items[index];
         if (item.kind != dock::Kind::Collection) collectionPopup.Hide();
         switch (item.kind) {
@@ -2175,14 +2173,6 @@ struct DockSession::Impl {
             next.reflectionTransparency = numeric - static_cast<int>(PageCommand::DockReflectionTransparencyFirst);
             const bool saved = Apply(next); return State(saved, saved);
         }
-        if (command >= PageCommand::DockCompactOpacityFirst && command <= PageCommand::DockCompactOpacityLast) {
-            next.compactOpacity = numeric - static_cast<int>(PageCommand::DockCompactOpacityFirst);
-            const bool saved = Apply(next); return State(saved, saved);
-        }
-        if (command >= PageCommand::DockCompactIconSpacingFirst && command <= PageCommand::DockCompactIconSpacingLast) {
-            next.compactIconSpacing = numeric - static_cast<int>(PageCommand::DockCompactIconSpacingFirst);
-            const bool saved = Apply(next); return State(saved, saved);
-        }
         const bool isNumeric = (numeric >= static_cast<int>(PageCommand::DockIconScaleFirst) &&
                                 numeric <= static_cast<int>(PageCommand::DockIconScaleLast)) ||
                                (numeric >= static_cast<int>(PageCommand::DockPositionFirst) &&
@@ -2284,14 +2274,12 @@ std::optional<std::wstring> DockSession::HandlePage(ui::PageCommand command) { r
 std::wstring DockSession::State() const { return impl_->State(); }
 bool DockSession::Running() const { return impl_->Running(); }
 HWND DockSession::Handle() const { return impl_->ActiveDock().Handle(); }
+RECT DockSession::VerificationIconBounds(std::size_t index) const { return impl_->options.verification&&impl_->ready?impl_->ActiveDock().IconBounds(index):RECT{}; }
+UINT DockSession::VerificationLayoutDpi() const { return impl_->options.verification&&impl_->ready?impl_->ActiveDock().LayoutDpi():96u; }
 void DockSession::SetGameIdle(bool idle) { impl_->SetGameIdle(idle); }
-void DockSession::SetGamePrograms(const std::vector<std::string>& paths) {
-    impl_->gamePrograms.clear();
-    for (const auto& path : paths) impl_->gamePrograms.push_back(OrganizerPathKey(path));
-    if (impl_->ready) impl_->Refresh(true);
-}
 void DockSession::Refresh(bool force) { impl_->Refresh(force); }
 bool DockSession::SyncTaskbarOwner() {
+    if(impl_->NativeOnly())impl_->EndSummon();
     bool hidden = true;
     for (std::size_t i=0;i<impl_->projected.size();++i)
         hidden = impl_->docks[i]->SyncTaskbarOwner() && hidden;

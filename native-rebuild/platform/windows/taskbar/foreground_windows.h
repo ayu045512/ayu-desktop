@@ -4,40 +4,7 @@
 #include "platform/windows/widget_ui/desktop_level.h"
 #include "platform/windows/control_center/tray_handoff.h"
 
-namespace lume::platform::windows {
-namespace compact_shell_focus {
-inline bool ExplorerSwitcherClass(const wchar_t* name) {
-    return name && (!wcscmp(name,L"ForegroundStaging") || !wcscmp(name,L"MultitaskingViewFrame"));
-}
-inline bool WindowsSearch(const wchar_t* name, const wchar_t* image, const wchar_t* windowsDirectory) {
-    if (!name || !image || !windowsDirectory || !*windowsDirectory ||
-        wcscmp(name,L"Windows.UI.Core.CoreWindow")) return false;
-    const auto expected=std::wstring(windowsDirectory)+L"\\SystemApps\\Microsoft.Windows.Search_cw5n1h2txyewy\\SearchApp.exe";
-    return !_wcsicmp(image,expected.c_str());
-}
-}  // namespace compact_shell_focus
-}  // namespace lume::platform::windows
 namespace lume::platform::windows::foreground_windows {
-inline bool CompactShellForeground(HWND window) {
-    wchar_t name[96]{};
-    if (!GetClassNameW(window,name,ARRAYSIZE(name))) return false;
-    DWORD pid=0,shell=0;
-    GetWindowThreadProcessId(window,&pid);
-    if (!pid) return false;
-    if (compact_shell_focus::ExplorerSwitcherClass(name)) {
-        GetWindowThreadProcessId(GetShellWindow(),&shell);
-        return shell && pid==shell;
-    }
-    if (wcscmp(name,L"Windows.UI.Core.CoreWindow")) return false;
-    const HANDLE process=OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION,FALSE,pid);
-    if (!process) return false;
-    wchar_t image[MAX_PATH]{}, windows[MAX_PATH]{};
-    DWORD length=ARRAYSIZE(image);
-    const bool read=QueryFullProcessImageNameW(process,0,image,&length)!=FALSE;
-    CloseHandle(process);
-    const auto count=GetWindowsDirectoryW(windows,ARRAYSIZE(windows));
-    return read && count && count<ARRAYSIZE(windows) && compact_shell_focus::WindowsSearch(name,image,windows);
-}
 inline bool GameWindowClass(const wchar_t* name) {
     return !wcscmp(name,L"UnityWndClass") || !wcscmp(name,L"UnrealWindow") ||
         !wcscmp(name,L"UnrealWindowNative") || !wcscmp(name,L"SDL_app") || !wcscmp(name,L"GLFW30");
@@ -118,38 +85,6 @@ inline HWND BackgroundMaximized(HMONITOR monitor,const MONITORINFO& info,HWND fo
     return scan.result;
 }
 
-inline HWND OrdinaryCompactApplication(HWND active, bool isForeground) {
-    const auto app=GetAncestor(active,GA_ROOTOWNER);
-    if (!VisibleApplication(app) || desktop_level::IsDesktopWidget(app) ||
-        (GetWindowLongPtrW(app,GWL_EXSTYLE)&(WS_EX_TOOLWINDOW|WS_EX_NOACTIVATE))) return nullptr;
-    const auto monitor=MonitorFromWindow(app,MONITOR_DEFAULTTONULL);
-    MONITORINFO info{sizeof(info)};
-    if (!monitor || !GetMonitorInfoW(monitor,&info)) return nullptr;
-    const auto bounds=VisibleBounds(app);
-    if ((!IsZoomed(app)&&!FillsWorkArea(app,bounds,info.rcWork)) ||
-        TrueFullscreen(app,bounds,info.rcMonitor,isForeground) || shell_surface::ShellSurface(app)) return nullptr;
-    return app;
-}
-inline bool CompactShellKeepsDock(HWND shellFocus, HWND precedingApp) {
-    if (!shellFocus || !precedingApp || OrdinaryCompactApplication(precedingApp,false)!=precedingApp) return false;
-    const auto monitor=MonitorFromWindow(precedingApp,MONITOR_DEFAULTTONULL);
-    MONITORINFO info{sizeof(info)};
-    if (!monitor || !GetMonitorInfoW(monitor,&info)) return false;
-    RECT stagingBounds{};
-    const bool hasArea=GetWindowRect(shellFocus,&stagingBounds)&&!IsRectEmpty(&stagingBounds);
-    auto shellMonitor=hasArea?MonitorFromWindow(shellFocus,MONITOR_DEFAULTTONULL):nullptr;
-    if (!shellMonitor && !hasArea) {
-        // Explorer sometimes focuses a zero-size ForegroundStaging HWND.
-        // Its empty rectangle is not a trustworthy monitor assignment.
-        POINT cursor{};
-        if (GetSystemMetrics(SM_CMONITORS)==1) shellMonitor=monitor;
-        else if (GetCursorPos(&cursor)) shellMonitor=MonitorFromPoint(cursor,MONITOR_DEFAULTTONULL);
-    }
-    if (shellMonitor!=monitor) return false;
-    // Only a real fullscreen surface above the verified prior app can win
-    // during staging. A covered fullscreen game lower in z-order cannot.
-    return !BackgroundMaximized(monitor,info,shellFocus,nullptr,precedingApp,true,false);
-}
 // Explorer may leave a hidden/minimized HWND, no HWND, or its taskbar as
 // foreground after minimizing the last big window. Holding the previous
 // Windows owner then sticks until a desktop click. Reconcile from the actual

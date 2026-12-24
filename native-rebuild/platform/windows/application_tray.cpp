@@ -20,8 +20,15 @@ bool NativeTrayOpen(HWND owner,WPARAM id){
     const auto inNativeTray=[&](POINT point){
         if(!TrayIconHit(bounds,point))return false;
         const auto root=GetAncestor(WindowFromPoint(point),GA_ROOT);
-        return root&&(root==FindWindowW(L"Shell_TrayWnd",nullptr)||
-                      root==FindWindowW(L"NotifyIconOverflowWindow",nullptr));
+        if(!root)return false;
+        if(root==FindWindowW(L"Shell_TrayWnd",nullptr)||
+           root==FindWindowW(L"NotifyIconOverflowWindow",nullptr))return true;
+        wchar_t rootClass[96]{};
+        if(!GetClassNameW(root,rootClass,ARRAYSIZE(rootClass)))return false;
+        DWORD explorerPid=0,rootPid=0;
+        GetWindowThreadProcessId(GetShellWindow(),&explorerPid);
+        GetWindowThreadProcessId(root,&rootPid);
+        return ModernTrayIconHit(id,bounds,point,rootClass,rootPid,explorerPid);
     };
     const DWORD position=GetMessagePos();
     const POINT messagePoint{static_cast<short>(LOWORD(position)),static_cast<short>(HIWORD(position))};

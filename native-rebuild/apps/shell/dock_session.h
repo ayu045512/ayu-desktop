@@ -47,11 +47,12 @@ public:
     std::wstring State() const;
     bool Running() const;
     HWND Handle() const;
+    RECT VerificationIconBounds(std::size_t index) const; // actual animated geometry, fixture-only
+    UINT VerificationLayoutDpi() const;
     // Re-reads running programs and the manager state (Lume's dot).
     void Refresh(bool force = false);
     bool SyncTaskbarOwner();
     void SetGameIdle(bool idle);
-    void SetGamePrograms(const std::vector<std::string>& paths);
     // Opens or closes the launchpad; false when the Dock is not running.
     bool ToggleLaunchpad();
     bool Remap(const std::map<std::string,std::string>&);

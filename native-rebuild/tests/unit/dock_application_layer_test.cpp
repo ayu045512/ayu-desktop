@@ -8,6 +8,7 @@
 // Runs the entire scenario process (including material worker threads) on an
 // isolated desktop. No input-desktop switch or running Lume is involved.
 #include "platform/windows/dock/dock_window.h"
+#include "platform/windows/edition.h"
 #include "platform/windows/dock/dock_sources.h"
 #include "platform/windows/organizer/organizer_text.h"
 #include "platform/windows/dock/dock_desktop_layer.h"
@@ -138,7 +139,7 @@ int HandoffRecoveryScenario() {
     Check(NativeHandoff(assistant,true,DockOwner::Windows)==DockOwner::Dock,
           "exact-monitor tool overlay is not a fullscreen application");
     Check(NativeHandoff(assistant,false,DockOwner::Windows)==DockOwner::Dock,
-          "compact mode also ignores exact-monitor tool overlay");
+          "hidden-taskbar preference also ignores exact-monitor tool overlay");
     SetWindowLongPtrW(assistant,GWL_EXSTYLE,WS_EX_TOOLWINDOW|WS_EX_APPWINDOW);
     Check(NativeHandoff(assistant,true,DockOwner::Dock)==DockOwner::Fullscreen,
           "explicit taskbar application identity retains real fullscreen");
@@ -149,7 +150,7 @@ int HandoffRecoveryScenario() {
     const auto fullscreen=Window(L"UnityWndClass",info.rcMonitor,WS_POPUP|WS_VISIBLE);
     Check(NativeHandoff(fullscreen,true,DockOwner::Dock)==DockOwner::Fullscreen,"direct fullscreen protects game");
     Check(NativeHandoff(tray,true,DockOwner::Fullscreen)==DockOwner::Fullscreen,"transient shell focus preserves visible fullscreen game");
-    Check(NativeHandoff(nullptr,false,DockOwner::Fullscreen)==DockOwner::Fullscreen,"compact mode also protects visible fullscreen during focus gap");
+    Check(NativeHandoff(nullptr,false,DockOwner::Fullscreen)==DockOwner::Fullscreen,"hidden-taskbar preference also protects visible fullscreen during focus gap");
     ShowWindow(fullscreen,SW_MINIMIZE);
     Check(NativeHandoff(tray,false,DockOwner::Fullscreen)==DockOwner::Dock,"minimized game releases ownership");
     control_center::tray_handoff::Start(tray);
@@ -296,7 +297,7 @@ int LiveMaterial() {
     std::printf("live Dock material layer passed: visible samples=%u\n", samples);
     return 0;
 }
-int CompactScenario() {
+int TrayScenario() {
     using control_center::classic::MessengerIcon;
     Check(TrayIconHit({1532,1040,1556,1080},{1543,1060})&&
           !TrayIconHit({1532,1040,1556,1080},{877,985})&&
@@ -355,422 +356,7 @@ int CompactScenario() {
           "correctly positioned tray app menu is not moved");
     Check(ClassifyMenuAnchor({500,240,680,510},{1688,1060},{1410,849},44)==MenuAnchor::Unrelated,
           "unrelated foreground menu is never pulled to the tray");
-    Check(SUCCEEDED(CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED)), "initialize compact Dock COM");
-    MONITORINFO info{sizeof(info)};
-    Check(GetMonitorInfoW(MonitorFromPoint({0,0}, MONITOR_DEFAULTTOPRIMARY), &info), "compact fixture monitor");
-    const RECT windowedBounds{info.rcWork.left + 50, info.rcWork.top + 60,
-                              info.rcWork.right - 80, info.rcWork.bottom - 100};
-    const auto app = Window(L"LumeCompactTestBrowser", windowedBounds, WS_OVERLAPPEDWINDOW | WS_VISIBLE);
-    window_layer::Context policy{};
-    window_layer::contextReader = [&] { return policy; };
-    window_layer::Start();
-    unsigned registrations = 0, moves = 0, releases = 0;
-    UINT shellCallback = 0;
-    bool reject = false, moveApp = false, unlockNative = false;
-    unsigned lockReads = 0;
-    RECT reserved{};
-    DockWindowPorts ports;
-    ports.nativeTaskbarUnlocked = [&] { ++lockReads; return unlockNative; };
-    ports.windowsFor=[&](const Item&){return std::vector<lume::dock::ProgramWindow>{{"fixture.exe","Fixture",reinterpret_cast<std::uint64_t>(app),false}};};
-    ports.appBarMessage = [&](DWORD action, APPBARDATA& data) -> UINT_PTR {
-        switch (action) {
-        case ABM_NEW:
-            Check(data.hWnd && data.uCallbackMessage, "one AppBar registers with callback");
-            shellCallback = data.uCallbackMessage;
-            ++registrations; return !reject;
-        case ABM_QUERYPOS:
-            Check(data.uEdge == ABE_BOTTOM && EqualRect(&data.rc, &info.rcMonitor), "AppBar queries full monitor");
-            data.rc = info.rcWork;
-            return TRUE;
-        case ABM_SETPOS:
-            reserved = data.rc;
-            ++moves;
-            if (moveApp) policy.foregroundBounds.bottom = reserved.top;
-            return TRUE;
-        case ABM_REMOVE:
-            ++releases; reserved = {};
-            if (policy.foreground == app && policy.fullscreen.empty()) policy.foregroundBounds = info.rcWork;
-            return TRUE;
-        default: return FALSE;
-        }
-    };
-    auto productionPorts=ports;productionPorts.nativeTaskbarUnlocked={};
-    DockWindow dock(GetModuleHandleW(nullptr), std::move(ports));
-    DockAppearance look;
-    look.transparent = true;
-    look.taskbarForeground = look.reserveCompactWorkArea = look.hideWhenNativeTaskbarUnlocked = true;
-    Check(dock.Show({Item{Kind::Launchpad},Item{Kind::Running,"fixture.exe","Fixture",true}}, look), "create compact fixture Dock");
-    const auto desktop = dock.ScreenBounds();
-    Check(desktop.right - desktop.left < info.rcWork.right - info.rcWork.left, "desktop keeps compact-width original Dock");
-    policy.foreground = app;
-    policy.foreignForeground = true;
-    policy.foregroundBounds = windowedBounds;
-    dock.RefreshDesktopLayer();
-    const auto unmaximized = dock.ScreenBounds();
-    Check(EqualRect(&unmaximized, &desktop) && !(GetWindowLongPtrW(dock.Handle(), GWL_EXSTYLE) & WS_EX_TOPMOST),
-          "ordinary unmaximized focus retains the desktop Dock geometry and layer");
-    SetWindowPos(app, nullptr, info.rcWork.left, info.rcWork.top,
-        info.rcWork.right - info.rcWork.left, info.rcWork.bottom - info.rcWork.top, SWP_NOZORDER | SWP_NOACTIVATE);
-    SetWindowLongPtrW(app, GWL_STYLE, GetWindowLongPtrW(app, GWL_STYLE) | WS_MAXIMIZE);
-    policy.foregroundBounds = info.rcWork;
-    reject = true;
-    dock.RefreshDesktopLayer();
-    Check(!(GetWindowLongPtrW(dock.Handle(), GWL_EXSTYLE) & WS_EX_TOPMOST), "AppBar failure never covers the app");
-    reject = false;
-    Check(WaitFor([&]{return !IsRectEmpty(&reserved);},2200),"compact bar retries transient registration failures");
-    Check(!IsRectEmpty(&reserved) && !(GetWindowLongPtrW(dock.Handle(), GWL_EXSTYLE) & WS_EX_TOPMOST),
-          "while app has not reflowed, the reserved strip cannot obscure its content");
-    SetWindowPos(app, nullptr, info.rcWork.left, info.rcWork.top,
-        info.rcWork.right - info.rcWork.left, reserved.top - info.rcWork.top, SWP_NOZORDER | SWP_NOACTIVATE);
-    policy.foregroundBounds.bottom = reserved.top;
-    moveApp = true;
-    dock.RefreshDesktopLayer();
-    const auto strip = dock.ScreenBounds();
-    Check(EqualRect(&strip,&reserved) && policy.foregroundBounds.bottom <= strip.top,
-          "maximized app content ends at the negotiated Dock position");
-    Pump(35);
-    const unsigned beforeNotifyNew=registrations,beforeNotifyMove=moves,beforeNotifyRemove=releases;
-    SendMessageW(dock.BarHandle(), shellCallback, ABN_POSCHANGED, 0);
-    Pump(20);
-    dock.RefreshDesktopLayer();
-    Check(registrations == beforeNotifyNew && moves == beforeNotifyMove && releases == beforeNotifyRemove,
-          "same real Shell position callback does not reregister or move a cached reservation");
-    Check(strip.left == info.rcWork.left && strip.right == info.rcWork.right && strip.bottom == info.rcWork.bottom,
-          "foreground strip fills the usable bottom width, without changing the Windows taskbar");
-    const auto height = MulDiv(strip.bottom - strip.top, 96, static_cast<int>(GetDpiForWindow(app)));
-    Check(height >= 40 && height <= 48 && IsWindowVisible(dock.Handle()) &&
-          (GetWindowLongPtrW(dock.Handle(), GWL_EXSTYLE) & WS_EX_TOPMOST) && desktop_level::Above(dock.Handle(), app),
-          "foreground strip is taskbar thickness and visible above the work-area-filling app");
-    // App content can transiently extend into an otherwise unchanged
-    // reservation. Demote immediately, then do not lift on brief clear pulses.
-    const auto stripOnTop = [&] {
-        return (GetWindowLongPtrW(dock.Handle(), GWL_EXSTYLE) & WS_EX_TOPMOST) != 0;
-    };
-    const auto fixedStrip = [&] { const auto r = dock.ScreenBounds(); return EqualRect(&r, &strip); };
-    const auto moveAppBottom = [&](LONG bottom) {
-        policy.foregroundBounds.bottom = bottom;
-        SetWindowPos(app, nullptr, info.rcWork.left, info.rcWork.top,
-            info.rcWork.right - info.rcWork.left, bottom - info.rcWork.top, SWP_NOZORDER | SWP_NOACTIVATE);
-        dock.RefreshDesktopLayer();
-    };
-    for (int cycle = 0; cycle < 3; ++cycle) {
-        moveAppBottom(strip.top + 5);
-        Check(!stripOnTop() && fixedStrip(), "compact overlap immediately demotes without changing geometry");
-        moveAppBottom(strip.top);
-        Check(!stripOnTop() && fixedStrip(), "brief clear does not lift the same compact strip");
-        Pump(25);
-        Check(!stripOnTop() && fixedStrip(), "short clear pulse remains demoted");
-    }
-    Check(WaitFor(stripOnTop, 300) && fixedStrip(), "compact recovery timer lifts only after stable clearance");
-    moveAppBottom(strip.top+5);
-    Pump(620);
-    Check(!stripOnTop() && fixedStrip(), "persistent overlap keeps compact below the app after fast polling is retired");
-    moveAppBottom(strip.top);
-    Check(!stripOnTop(), "clearance after long overlap still requires confirmation");
-    Check(WaitFor(stripOnTop, 300) && fixedStrip(), "clearance resumes short confirmation after persistent overlap");
-
-    Check(registrations == beforeNotifyNew && moves == beforeNotifyMove && releases == beforeNotifyRemove,
-          "compact overlap churn preserves the existing AppBar registration");
-    const auto icon = dock.IconBounds(0);
-    Check(!IsRectEmpty(&icon) && icon.top >= strip.top && icon.bottom <= strip.bottom, "foreground icon geometry stays in strip");
-    const auto runIconBefore=dock.IconBounds(1);
-    POINT center{(icon.left+icon.right)/2,(icon.top+icon.bottom)/2};
-    ScreenToClient(dock.Handle(),&center);
-    POINT neighbor{(runIconBefore.left+runIconBefore.right)/2,(runIconBefore.top+runIconBefore.bottom)/2};
-    ScreenToClient(dock.Handle(),&neighbor);
-    // Isolated desktops may not deliver compositor vblanks. Dispatch the
-    // usual frame message until unrelated handoff work has settled.
-    Check(WaitFor([&]{SendMessageW(dock.Handle(),WM_APP+0x7c1,0,0);return !dock.Animating();}),
-          "compact fixture starts from a settled strip");
-    for(int i=0;i<3;++i){
-        SendMessageW(dock.Handle(),WM_MOUSEMOVE,0,MAKELPARAM(center.x,center.y));
-        SendMessageW(dock.Handle(),WM_MOUSEMOVE,0,MAKELPARAM(neighbor.x,neighbor.y));
-        Pump(18);
-        const auto here=dock.IconBounds(0),there=dock.IconBounds(1);
-        Check(!dock.Animating() && std::abs(dock.ScaleOf(0)-1.f)<.002f && std::abs(dock.ScaleOf(1)-1.f)<.002f &&
-              EqualRect(&here,&icon) && EqualRect(&there,&runIconBefore),
-              "compact pointer travel neither starts the clock nor moves or magnifies either icon");
-    }
-    SendMessageW(dock.Handle(),WM_MOUSELEAVE,0,0);
-    Check(!dock.Animating(),"leaving compact Dock does not start a hover settle animation");
-    const auto smallFront=Window(L"LumeCompactTestSmallForeground",windowedBounds,WS_OVERLAPPEDWINDOW|WS_VISIBLE);
-    policy.foreground=smallFront; policy.foregroundBounds=windowedBounds;
-    dock.RefreshDesktopLayer();
-    const auto behindSmall=dock.ScreenBounds();
-    Check(IsWindowVisible(dock.Handle()) && EqualRect(&behindSmall,&strip),
-          "a small focused window in front of a maximized app keeps the compact Dock");
-    using lume::taskbar::DockOwner;
-    using foreground_windows::NativeHandoff;
-    Check(NativeHandoff(smallFront,true,DockOwner::Dock)==DockOwner::Windows,
-          "a small foreground window does not take native taskbar ownership away from the maximized app");
-    Check(NativeHandoff(smallFront,false,DockOwner::Windows)==DockOwner::Dock,
-          "the same window arrangement leaves ownership with the selected compact Dock");
-    const HWND desktopHost=Window(L"FixtureNativeHandoffDesktop",info.rcWork,WS_POPUP|WS_VISIBLE);
-    Window(L"SHELLDLL_DefView",{0,0,1,1},WS_CHILD,desktopHost);
-    Check(NativeHandoff(desktopHost,true,DockOwner::Windows)==DockOwner::Dock,
-          "true desktop takes ownership even while an old maximized app still exists");
-    DestroyWindow(desktopHost);
-    const HWND fullscreen=Window(L"FixtureNativeHandoffFullscreen",info.rcMonitor,WS_POPUP|WS_VISIBLE);
-    Check(NativeHandoff(fullscreen,false,DockOwner::Dock)==DockOwner::Fullscreen,
-          "real borderless fullscreen does not show the Dock in either foreground preference");
-    DestroyWindow(fullscreen);
-    HWND oldPreview=nullptr;
-    Check(WaitFor([&]{
-        const auto runIcon=dock.IconBounds(1);
-        POINT runCenter{(runIcon.left+runIcon.right)/2,(runIcon.top+runIcon.bottom)/2};
-        ScreenToClient(dock.Handle(),&runCenter);
-        SendMessageW(dock.Handle(),WM_MOUSEMOVE,0,MAKELPARAM(runCenter.x,runCenter.y));
-        SendMessageW(dock.Handle(),WM_TIMER,0x7c3,0); // actual preview timer, before isolated mouse-leave
-        EnumThreadWindows(GetCurrentThreadId(),[](HWND window,LPARAM out)->BOOL{
-            wchar_t cls[96]{};GetClassNameW(window,cls,96);
-            if(!wcscmp(cls,L"LumeNativeDockPreview")&&IsWindowVisible(window)){
-                *reinterpret_cast<HWND*>(out)=window;return FALSE;
-            }return TRUE;
-        },reinterpret_cast<LPARAM>(&oldPreview));
-        return oldPreview!=nullptr;
-    },2000),"open old compact preview");
-    ShowWindow(app,SW_HIDE); dock.RefreshDesktopLayer();
-    Check(!IsWindowVisible(oldPreview),"old compact preview is gone before large layout");
-    Check(std::abs(dock.ScaleOf(1)-1.f)<.002f,"first large frame discards compact hover scale");
-    Check(NativeHandoff(smallFront,true,DockOwner::Windows)==DockOwner::Dock,
-          "small window alone returns ownership to the large Dock");
-    const auto onlySmall=dock.ScreenBounds();
-    Check(std::abs(onlySmall.left-desktop.left)<=1 && std::abs(onlySmall.right-desktop.right)<=1 &&
-          onlySmall.top==desktop.top && onlySmall.bottom==desktop.bottom && IsRectEmpty(&reserved) &&
-          !(GetWindowLongPtrW(dock.Handle(),GWL_EXSTYLE)&WS_EX_TOPMOST),
-          "small window alone restores desktop-sized geometry and releases the reserved strip");
-    ShowWindow(app,SW_SHOWNOACTIVATE);
-    SetWindowLongPtrW(app,GWL_STYLE,GetWindowLongPtrW(app,GWL_STYLE)|WS_MAXIMIZE);
-    DestroyWindow(smallFront);
-    policy.foreground=app; policy.foregroundBounds=info.rcWork;
-    dock.RefreshDesktopLayer();
-    const auto tray = Window(L"QingyuTrayMenu117", {0,0,1,1}, WS_POPUP);
-    policy.foreground = tray;
-    policy.foregroundBounds = {};
-    dock.RefreshDesktopLayer();
-    const auto duringTray = dock.ScreenBounds();
-    Check(IsWindowVisible(dock.Handle()) && EqualRect(&duringTray, &strip),
-          "classic tray's hidden owner preserves the underlying compact Dock");
-    // The next foreground HWND belongs to the tray app, not to our flyout.
-    // Notification owners are commonly hidden even when their menu is visible.
-    const auto appMenuOwner = Window(L"FixtureTrayAppMenuOwner",{4,4,8,8},WS_POPUP);
-    ShowWindow(tray, SW_SHOWNOACTIVATE);
-    control_center::tray_handoff::Start(tray);
-    policy.foreground = appMenuOwner;
-    dock.RefreshDesktopLayer();
-    const auto duringAppMenu = dock.ScreenBounds();
-    Check(IsWindowVisible(dock.Handle()) && EqualRect(&duringAppMenu, &strip),
-          "right-click foreground transfer to a tray app keeps the compact Dock");
-    control_center::tray_handoff::Stop(tray);
-    DestroyWindow(appMenuOwner);
-    policy.foreground = tray;
-    ShowWindow(app, SW_HIDE);
-    dock.RefreshDesktopLayer();
-    const auto afterAppHidden = dock.ScreenBounds();
-    Check(EqualRect(&afterAppHidden, &desktop), "closing the underlying app restores desktop mode even during tray");
-    ShowWindow(app, SW_SHOWNOACTIVATE);
-    DestroyWindow(tray);
-    policy.foreground = app;
-    policy.foregroundBounds = info.rcWork;
-    dock.RefreshDesktopLayer();
-    const auto enterFullscreen = [&] {
-        policy.fullscreen = {info.rcMonitor};
-        policy.foregroundBounds = info.rcMonitor;
-        dock.RefreshDesktopLayer();
-        Check(!IsWindowVisible(dock.Handle()) && !IsWindowVisible(dock.BarHandle()) && !dock.SummonTemporarily(),
-              "every fullscreen frame hides both Dock layers and overrides manual summon");
-        Check(IsRectEmpty(&reserved), "true fullscreen frees the whole work area");
-    };
-    enterFullscreen();
-    policy.fullscreen.clear();
-    policy.foregroundBounds = info.rcWork;
-    SendMessageW(dock.Handle(), DockDesktopLayer::Message, 0, 0);
-    const auto resumed = dock.ScreenBounds();
-    Check(IsWindowVisible(dock.Handle()) && EqualRect(&resumed, &strip) &&
-          (GetWindowLongPtrW(dock.Handle(), GWL_EXSTYLE) & WS_EX_TOPMOST),
-          "exiting fullscreen restores compact mode on the same work-area-filling HWND without a click");
-    enterFullscreen();
-    policy = {};
-    policy.exclusive = true; // stale shell hint after the fullscreen window is gone
-    SendMessageW(dock.Handle(), DockDesktopLayer::Message, 0, 0);
-    const auto restored = dock.ScreenBounds();
-    Check(IsWindowVisible(dock.Handle()) && EqualRect(&restored, &desktop) &&
-          !(GetWindowLongPtrW(dock.Handle(), GWL_EXSTYLE) & WS_EX_TOPMOST),
-          "fullscreen-to-desktop restores original Dock immediately without a click");
-    const auto game = Window(L"UnityWndClass", windowedBounds, WS_OVERLAPPEDWINDOW | WS_VISIBLE);
-    policy = {};
-    policy.foreground = game;
-    policy.foreignForeground = true;
-    policy.foregroundBounds = windowedBounds;
-    dock.RefreshDesktopLayer();
-    Check(!IsWindowVisible(dock.Handle()) && !IsWindowVisible(dock.BarHandle()) && !dock.SummonTemporarily(),
-          "windowed game still suppresses the Dock and prevents manual summon");
-    Check(releases >= 3, "dock releases reservation on protection and desktop return");
-    policy = {};
-    ShowWindow(app, SW_SHOWNOACTIVATE);
-    policy.foreground = app;
-    policy.foregroundBounds = info.rcWork;
-    dock.RefreshDesktopLayer();
-    Check(!IsRectEmpty(&reserved), "compact Dock reserved space before taskbar unlock");
-    unlockNative = true;
-    SendMessageW(dock.Handle(), WM_SETTINGCHANGE, 0, 0);
-    Check(!IsWindowVisible(dock.Handle()) && !IsWindowVisible(dock.BarHandle()) &&
-          !dock.SummonTemporarily() && IsRectEmpty(&reserved),
-          "unlocking the native taskbar hides Dock and releases its reservation");
-    SetWindowPos(dock.Handle(),HWND_TOPMOST,0,0,0,0,SWP_NOMOVE|SWP_NOSIZE|SWP_NOACTIVATE|SWP_SHOWWINDOW);
-    Check(!IsWindowVisible(dock.Handle()), "a later Explorer placement cannot expose Dock while native taskbar is unlocked");
-    unlockNative = false;
-    const unsigned previousReads = lockReads;
-    const bool relocked = WaitFor([&] { return IsWindowVisible(dock.Handle()) && !IsRectEmpty(&reserved); }, 1800);
-    if (!relocked) std::fprintf(stderr, "relock: reads=%u visible=%d logical=%d reserved=%d appVisible=%d\n",
-        lockReads-previousReads, IsWindowVisible(dock.Handle()), dock.Visible(), !IsRectEmpty(&reserved), IsWindowVisible(app));
-    Check(relocked && lockReads > previousReads, "timer detects native taskbar relock even while Dock is hidden");
-    lume::taskbar::editionUnlocked=true;
-    Check(WaitFor([&]{return !IsWindowVisible(dock.Handle()) && !IsWindowVisible(dock.BarHandle()) && IsRectEmpty(&reserved);}),
-          "app unlock hides compact layers and releases the strip independently of Explorer");
-    Check(!dock.SummonTemporarily(),"manual summon cannot undo app unlock");
-    lume::taskbar::editionUnlocked=false;
-    Check(WaitFor([&]{return IsWindowVisible(dock.Handle())&&!IsRectEmpty(&reserved);}),"app relock restores compact strip");
-    policy={}; dock.RefreshDesktopLayer();
-    const auto desktopAfterRelock=dock.ScreenBounds();
-    Check(EqualRect(&desktopAfterRelock,&desktop), "restore ordinary desktop style");
-    lume::taskbar::editionUnlocked=true;
-    Check(WaitFor([&]{return !IsWindowVisible(dock.Handle())&&!IsWindowVisible(dock.BarHandle());}),"app unlock hides desktop layers");
-    lume::taskbar::editionUnlocked=false;
-    Check(WaitFor([&]{return IsWindowVisible(dock.Handle());}),"app relock restores desktop layers");
-    unlockNative=true;
-    Check(WaitFor([&]{return !IsWindowVisible(dock.Handle()) && !IsWindowVisible(dock.BarHandle());}),
-          "desktop-sized Dock also hides while native taskbar is unlocked");
-    unlockNative=false;
-    Check(WaitFor([&]{return IsWindowVisible(dock.Handle());}), "desktop-sized Dock also returns after relock");
-    dock.Stop();
-    // The native-lock mock above deliberately bypasses the production
-    // transient-focus hold. Exercise the actual hold with real minimized HWND.
-    policy={};policy.foreground=app;policy.foreignForeground=true;policy.foregroundBounds=info.rcWork;
-    ShowWindow(app,SW_SHOWNOACTIVATE);
-    SetWindowLongPtrW(app,GWL_STYLE,GetWindowLongPtrW(app,GWL_STYLE)|WS_MAXIMIZE);
-    DockWindow production(GetModuleHandleW(nullptr),std::move(productionPorts));
-    auto productionLook=look;productionLook.followTaskbarOwner=true;
-    lume::taskbar::dockOwner=lume::taskbar::DockOwner::Dock;
-    Check(production.Show({Item{Kind::Launchpad}},productionLook)&&!IsRectEmpty(&reserved),
-          "production hold fixture starts in compact");
-    // A genuine transient missing foreground with a still-visible maximized
-    // app keeps the strip, but minimizing that app ends the hold immediately.
-    policy.foreground=nullptr;production.RefreshDesktopLayer();
-    Check(!IsRectEmpty(&reserved),"transient foreground gap keeps compact");
-    ShowWindow(app,SW_MINIMIZE);production.RefreshDesktopLayer();
-    Check(IsRectEmpty(&reserved)&&production.ScreenBounds().right-production.ScreenBounds().left<info.rcWork.right-info.rcWork.left,
-          "confirmed minimized app releases compact immediately even during hold");
-    production.Stop();lume::taskbar::dockOwner=lume::taskbar::DockOwner::Inactive;
-    // Exercise actual compact layout/placement with the trace's transition
-    // classes; identity is injected only because this is an isolated desktop.
-    const auto compactIcons=Window(L"CompactTransientIcons",windowedBounds,WS_POPUP|WS_VISIBLE);
-    const auto compactBar=Window(L"CompactTransientBar",windowedBounds,WS_POPUP|WS_VISIBLE);
-    const auto staging=Window(L"ForegroundStaging",info.rcMonitor,WS_POPUP);
-    const auto switcher=Window(L"MultitaskingViewFrame",info.rcMonitor,WS_POPUP);
-    const auto search=Window(L"Windows.UI.Core.CoreWindow",info.rcMonitor,WS_POPUP);
-    const auto gameOver=Window(L"CompactTransientFullscreen",info.rcMonitor,WS_POPUP);
-    Check(!compact_shell_focus::ExplorerSwitcherClass(L"ForegroundStagingSimilar")&&
-          !compact_shell_focus::WindowsSearch(L"Windows.UI.Core.CoreWindow",L"C:\\Temp\\SearchApp.exe",L"C:\\Windows"),
-          "shell classification rejects lookalike class and executable");
-    DockDesktopLayer transient([](HWND window) {
-        wchar_t type[96]{};
-        GetClassNameW(window,type,ARRAYSIZE(type));
-        return compact_shell_focus::ExplorerSwitcherClass(type)||
-            compact_shell_focus::WindowsSearch(type,
-                L"C:\\Windows\\SystemApps\\Microsoft.Windows.Search_cw5n1h2txyewy\\SearchApp.exe",L"C:\\Windows");
-    });
-    transient.Start(compactIcons,compactBar);transient.ConfigureTaskbar(true,{});
-    ShowWindow(app,SW_RESTORE);
-    SetWindowLongPtrW(app,GWL_STYLE,GetWindowLongPtrW(app,GWL_STYLE)|WS_MAXIMIZE);
-    policy={};policy.foreground=app;policy.foreignForeground=true;policy.foregroundBounds=info.rcWork;
-    Check(transient.UpdateForegroundLayout()&&transient.LayoutApplication()==app,"presentation starts with a real compact app");
-    transient.CompactReady(true);transient.Place();
-    const auto compactTopmost=[](HWND h){return (GetWindowLongPtrW(h,GWL_EXSTYLE)&WS_EX_TOPMOST)!=0;};
-    Check(compactTopmost(compactBar)&&compactTopmost(compactIcons)&&desktop_level::Above(compactIcons,compactBar),
-          "first presented compact frame has both surfaces in the topmost band in icon/bar order");
-    for(const auto input : {compactIcons,compactBar,static_cast<HWND>(nullptr)}){
-        policy.foreground=input;policy.foregroundBounds={};policy.foreignForeground=false;
-        Check(transient.UpdateForegroundLayout()&&transient.LayoutApplication()==app,
-              "Dock bar/icon focus and a missing foreground preserve the visible maximized app");
-    }
-    policy.foreground=app;policy.foregroundBounds=info.rcWork;policy.foreignForeground=true;
-    const UINT compactOrder=SWP_NOMOVE|SWP_NOSIZE|SWP_NOACTIVATE|SWP_SHOWWINDOW;
-    SetWindowPos(gameOver,app,0,0,0,0,compactOrder);
-    Check(desktop_level::Above(app,gameOver),"visible fullscreen game is below the active compact browser");
-    for (const auto shellWindow : {staging,switcher,search}) {
-        constexpr UINT flags=SWP_NOMOVE|SWP_NOSIZE|SWP_NOACTIVATE|SWP_SHOWWINDOW;
-        SetWindowPos(shellWindow,HWND_TOPMOST,0,0,0,0,flags);
-        policy.foreground=shellWindow;policy.foregroundBounds=info.rcMonitor;
-        Check(foreground_windows::CompactShellKeepsDock(shellWindow,app),
-              "compact owner hold ignores a fullscreen game covered by the previous browser");
-        Check(transient.UpdateForegroundLayout()&&transient.LayoutApplication()==app,
-              "verified switcher and Search preserve the real compact app, not the shell bounds");
-        transient.Place();
-        Check(IsWindowVisible(compactIcons)&&IsWindowVisible(compactBar)&&desktop_level::Above(shellWindow,compactIcons),
-              "compact strip stays visible without rising above the shell overlay");
-        ShowWindow(shellWindow,SW_HIDE);
-    }
-    SetWindowPos(staging,nullptr,0,0,0,0,SWP_NOZORDER|SWP_NOACTIVATE);
-    Check(foreground_windows::CompactShellKeepsDock(staging,app),
-          "an invisible zero-size staging HWND can retain a verified same-display compact app");
-    SetWindowPos(gameOver,HWND_TOP,0,0,0,0,compactOrder);
-    Check(!foreground_windows::CompactShellKeepsDock(staging,app),
-          "compact owner hold does not mask a real fullscreen game above the previous browser");
-    policy.foreground=gameOver;policy.fullscreen={info.rcMonitor};
-    Check(!transient.UpdateForegroundLayout()&&transient.Blocked(),"real fullscreen still blocks immediately after shell focus");
-    transient.Place();
-    Check(!IsWindowVisible(compactIcons)&&!IsWindowVisible(compactBar),"real fullscreen hides both compact surfaces");
-    transient.Stop();
-    for (const auto h : {gameOver,search,switcher,staging,compactBar,compactIcons}) DestroyWindow(h);
-    window_layer::Stop(); window_layer::contextReader = {};
-    DestroyWindow(game);
-    DestroyWindow(app);
-    CoUninitialize();
-    Check(IsRectEmpty(&reserved), "stopping the Dock removes its work-area reservation");
-    std::puts("PASS: non-overlapping maximized Dock, fullscreen/game hiding, click-free recovery, native taskbar unlock/relock");
-    return 0;
-}
-int LiveCompactReservation() {
-    Check(SUCCEEDED(CoInitializeEx(nullptr,COINIT_APARTMENTTHREADED)), "initialize live AppBar test");
-    const auto monitor=MonitorFromPoint({0,0},MONITOR_DEFAULTTOPRIMARY);
-    MONITORINFO initial{sizeof(initial)};
-    Check(GetMonitorInfoW(monitor,&initial), "read actual monitor work area");
-    const auto app=Window(L"AyuLiveCompactFixture",initial.rcWork,WS_OVERLAPPEDWINDOW|WS_VISIBLE);
-    ShowWindow(app,SW_SHOWMAXIMIZED);
-    window_layer::contextReader=[&]{
-        window_layer::Context context{};context.foreground=app;context.foreignForeground=true;
-        if(FAILED(DwmGetWindowAttribute(app,DWMWA_EXTENDED_FRAME_BOUNDS,&context.foregroundBounds,sizeof(RECT))))
-            GetWindowRect(app,&context.foregroundBounds);
-        return context;
-    };
-    window_layer::Start();
-    DockWindow dock(GetModuleHandleW(nullptr),{});
-    DockAppearance look;
-    look.transparent=look.taskbarForeground=look.reserveCompactWorkArea=true;
-    const bool shown=dock.Show({Item{Kind::Launchpad}},look);
-    const bool verified=shown&&WaitFor([&]{
-        dock.RefreshDesktopLayer();
-        MONITORINFO info{sizeof(info)};
-        GetMonitorInfoW(monitor,&info);
-        const auto strip=dock.ScreenBounds();
-        const auto appContent=window_layer::ReadContext().foregroundBounds;
-        return strip.right-strip.left>=initial.rcWork.right-initial.rcWork.left-16 &&
-            strip.top>=info.rcWork.bottom-2 && strip.top+2>=appContent.bottom &&
-            strip.bottom<=initial.rcWork.bottom+1 &&
-            IsWindowVisible(dock.Handle()) && (GetWindowLongPtrW(dock.Handle(),GWL_EXSTYLE)&WS_EX_TOPMOST);
-    },2600);
-    const auto strip=dock.ScreenBounds();
-    const auto content=window_layer::ReadContext().foregroundBounds;
-    MONITORINFO observed{sizeof(observed)};GetMonitorInfoW(monitor,&observed);
-    std::printf("Live AppBar: original work=%ld, resized work=%ld, maximize frame=%ld, Dock=[%ld,%ld]\n",
-        initial.rcWork.bottom,observed.rcWork.bottom,content.bottom,strip.top,strip.bottom);
-    dock.Stop();
-    window_layer::Stop();window_layer::contextReader={};
-    DestroyWindow(app);
-    Pump(150);
-    CoUninitialize();
-    Check(verified,"real Explorer exposes compact strip without covering either maximized app or native taskbar");
+    std::puts("PASS tray callback identity, gestures and safe anchors");
     return 0;
 }
 int HiddenTaskbarScenario() {
@@ -861,6 +447,36 @@ int HiddenTaskbarScenario() {
     lume::taskbar::dockOwner=DockOwner::Dock;
     dock.SyncTaskbarOwner();
     BelowApplication(dock,app,"return from native taskbar handoff restores resident layer");
+    const auto nativeGeometry=dock.ScreenBounds();
+    const auto flyout=Window(L"QingyuTrayMenu117",{0,0,1,1},WS_POPUP);
+    control_center::tray_handoff::Start(flyout);
+    policy.foreground=flyout;policy.foregroundBounds={};
+    dock.RefreshDesktopLayer();
+    const auto duringMenu=dock.ScreenBounds();
+    Check(IsWindowVisible(icons)&&IsWindowVisible(bar)&&EqualRect(&nativeGeometry,&duringMenu)&&
+          !(GetWindowLongPtrW(icons,GWL_EXSTYLE)&WS_EX_TOPMOST),
+          "tray foreground keeps the native large Dock geometry and normal layer");
+    control_center::tray_handoff::Stop(flyout);DestroyWindow(flyout);
+    policy.foreground=app;policy.foregroundBounds=normal;
+    dock.RefreshDesktopLayer();
+    BelowApplication(dock,app,"after tray dismissal resident Dock remains below app");
+    // Selecting native-only while the Dock owns the desktop hides it even before owner polling.
+    using lume::taskbar::MaximizedTaskbarMode;
+    lume::taskbar::maximizedTaskbarMode=MaximizedTaskbarMode::NativeOnly;
+    look.nativeHandoff=false;
+    dock.SyncTaskbarOwner();
+    Check(!IsWindowVisible(icons)&&!IsWindowVisible(bar)&&!dock.SummonTemporarily(),
+          "native-only selection immediately hides both Dock HWNDs and prevents summoning");
+    Check(dock.Show(nativeItems,look)&&!IsWindowVisible(icons)&&!IsWindowVisible(bar),
+          "native-only refresh cannot revive the large Dock");
+    DockWindow startup(GetModuleHandleW(nullptr),{});
+    Check(startup.Show(nativeItems,look)&&!IsWindowVisible(startup.Handle())&&!IsWindowVisible(startup.BarHandle()),
+          "native-only startup cannot flash the large Dock before taskbar owner polling");
+    startup.Stop();
+    lume::taskbar::maximizedTaskbarMode=MaximizedTaskbarMode::Native;
+    look.nativeHandoff=true;
+    Check(dock.Show(nativeItems,look),"switch back to smart mode");
+    BelowApplication(dock,app,"smart mode restores the existing large Dock beneath ordinary windows");
     dock.Stop();window_layer::Stop();window_layer::contextReader={};
     lume::taskbar::dockOwner=DockOwner::Inactive;
     DestroyWindow(app);DestroyWindow(host);CoUninitialize();return 0;
@@ -874,24 +490,20 @@ int NativeTaskbarScenario() {
     context.foreground=app; context.foreignForeground=true; context.foregroundBounds=info.rcWork;
     window_layer::contextReader=[&]{return context;};
     window_layer::Start();
-    DockWindow standard(GetModuleHandleW(nullptr),{}), compact(GetModuleHandleW(nullptr),{});
+    DockWindow standard(GetModuleHandleW(nullptr),{});
     DockAppearance look;
     look.hideWhenNativeTaskbarUnlocked=look.transparent=true;
     const std::vector<Item> items{{Kind::Launchpad}};
     Check(standard.Show(items,look), "show regular Dock fixture");
-    look.taskbarForeground=true; // no live AppBar: only the native lock setting is real
-    Check(compact.Show(items,look), "show compact Dock fixture");
-    const auto standardRect=standard.ScreenBounds(), compactRect=compact.ScreenBounds();
-    Check(compactRect.right-compactRect.left>standardRect.right-standardRect.left, "fixture has both Dock geometries");
     const auto visible=[](const DockWindow& w){return IsWindowVisible(w.Handle()) && IsWindowVisible(w.BarHandle());};
     const auto hidden=[](const DockWindow& w){return !IsWindowVisible(w.Handle()) && !IsWindowVisible(w.BarHandle());};
-    Check(visible(standard)&&visible(compact), "both Dock styles initially visible with native taskbar locked");
+    Check(visible(standard), "both large Dock layers initially visible with native taskbar locked");
     std::puts("NATIVE_LOCK_READY"); std::fflush(stdout);
-    Check(WaitFor([&]{return hidden(standard)&&hidden(compact);},8400), "native Explorer unlock hides both Dock styles");
+    Check(WaitFor([&]{return hidden(standard);},8400), "native Explorer unlock hides both large Dock layers");
     std::puts("NATIVE_LOCK_BOTH_HIDDEN"); std::fflush(stdout);
-    Check(WaitFor([&]{return visible(standard)&&visible(compact);},8400), "native Explorer relock restores both Dock styles");
-    std::puts("PASS real Windows taskbar unlock and relock for both Dock styles");
-    compact.Stop();standard.Stop();window_layer::Stop();window_layer::contextReader={};
+    Check(WaitFor([&]{return visible(standard);},8400), "native Explorer relock restores both large Dock layers");
+    std::puts("PASS real Windows taskbar unlock and relock for both large Dock layers");
+    standard.Stop();window_layer::Stop();window_layer::contextReader={};
     DestroyWindow(app);CoUninitialize();return 0;
 }
 int Scenario() {
@@ -900,6 +512,14 @@ int Scenario() {
     HANDLE checkpointMap=*checkpointName?OpenFileMappingW(FILE_MAP_WRITE,FALSE,checkpointName):nullptr;
     if(checkpointMap)checkpoint=static_cast<char*>(MapViewOfFile(checkpointMap,FILE_MAP_WRITE,0,0,512));
     Check(SUCCEEDED(CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED)), "initialize isolated COM");
+    // Match production's OS-specific material route without loading user settings.
+    wchar_t build[24]{}; DWORD buildBytes=sizeof(build);
+    Check(RegGetValueW(HKEY_LOCAL_MACHINE,L"SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion",L"CurrentBuildNumber",
+        RRF_RT_REG_SZ,nullptr,build,&buildBytes)==ERROR_SUCCESS,"read production material OS build");
+    const unsigned long buildNumber=wcstoul(build,nullptr,10);
+    Check(buildNumber>0,"valid production OS build");
+    lume::edition::compat=buildNumber<22000;
+    const bool frostedGpu=!lume::edition::DrawnGlass(true);
     MONITORINFO info{}; info.cbSize = sizeof(info);
     Check(GetMonitorInfoW(MonitorFromPoint({0, 0}, MONITOR_DEFAULTTOPRIMARY), &info), "read monitor");
     const UINT flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE;
@@ -1012,7 +632,13 @@ int Scenario() {
           "navigating folder sink cannot move Dock below desktop or split its pair");
     DestroyWindow(navigating);
 
-    Check(WaitFor([&] { return Surface(dock.BarHandle()) != nullptr; }, 3000), "real asynchronous glass surface exists on test desktop");
+    if (frostedGpu)
+        Check(WaitFor([&] { return Surface(dock.BarHandle()) != nullptr; }, 3000), "real asynchronous frosted surface exists on test desktop");
+    else {
+        Check(Surface(dock.BarHandle())==nullptr,"compatible frosted glass does not create a GPU surface");
+        BelowApplication(dock,app,"compatible frosted pair stays below the application");
+    }
+    bool currentFrosted=true;
     unsigned materialSamples = 0, visibleMaterialSamples = 0;
     for (int cycle = 0; cycle < 40; ++cycle) {
         ShowWindow(app, SW_RESTORE);
@@ -1032,13 +658,17 @@ int Scenario() {
             SendMessageW(dock.BarHandle(), desktop_level::Message(), 0, 0);
         } else {
             const HWND before = GetForegroundWindow();
-            Check(dock.Show(items, cycle % 2 != 0), "background Dock refresh");
+            currentFrosted=cycle%2!=0;
+            Check(dock.Show(items, currentFrosted), "background Dock refresh");
             Check(GetForegroundWindow() == before, "refresh never steals foreground");
         }
         BelowApplication(dock, app, "refresh/recovery stays below fullscreen/maximized external app");
         Pump(20);
         BelowApplication(dock, app, "asynchronous events preserve fullscreen ceiling");
-        if (HWND glass = Surface(dock.BarHandle())) {
+        if (!frostedGpu||!currentFrosted) {
+            Check(Surface(dock.BarHandle())==nullptr,
+                  "drawn compatible frosted or transparent liquid keeps no GPU surface");
+        } else if (HWND glass = Surface(dock.BarHandle())) {
             ++materialSamples;
             Check(!(GetWindowLongPtrW(glass, GWL_EXSTYLE) & WS_EX_TOPMOST), "real glass is not topmost");
             if (IsWindowVisible(glass)) {
@@ -1228,10 +858,18 @@ int Scenario() {
     {
         using namespace window_layer;
         Context policy;contextReader=[&]{return policy;};Start();
-        Check(WaitFor([&]{return Surface(dock.BarHandle())!=nullptr;},3000),
-              "shell transition fixture waits for its asynchronous material worker");
+        // The last Show above selected liquid, which is always painted transparently.
+        Check(Surface(dock.BarHandle())==nullptr&&dock.LayersVisible()&&
+              IsWindowVisible(dock.Handle())&&IsWindowVisible(dock.BarHandle())&&
+              desktop_level::Above(dock.Handle(),dock.BarHandle())&&desktop_level::Above(dock.BarHandle(),host),
+              "transparent liquid preserves the desktop pair without a GPU surface");
+        // Exercise real asynchronous worker identity on the OS where frosted uses it.
+        Check(dock.Show(items,true),"select frosted material for shell transition fixture");
+        if(frostedGpu)
+            Check(WaitFor([&]{return Surface(dock.BarHandle())!=nullptr;},3000),
+                  "shell transition fixture waits for its asynchronous frosted worker");
         const HWND retainedGlass=Surface(dock.BarHandle());
-        Check(retainedGlass!=nullptr,"shell transition fixture starts with a live material worker");
+        Check((retainedGlass!=nullptr)==frostedGpu,"shell transition fixture matches the production frosted route");
         for(unsigned cycle=0;cycle<12;++cycle){
             // Grouped taskbar previews can cover a monitor and inherit a
             // notification state from the previously active game. Neither
@@ -1241,13 +879,14 @@ int Scenario() {
             ApplyForegroundProtection(policy,true,cycle%2?QUNS_RUNNING_D3D_FULL_SCREEN:QUNS_PRESENTATION_MODE);
             Update(policy);SendMessageW(dock.Handle(),desktop_level::Message(),0,0);Pump(20);
             Check(IsWindowVisible(dock.Handle())&&IsWindowVisible(dock.BarHandle())&&
-                  !Suppressed(dock.Handle())&&Surface(dock.BarHandle())==retainedGlass,
-                  "grouped taskbar preview preserves both Dock windows and the same material worker");
+                  !Suppressed(dock.Handle())&&Surface(dock.BarHandle())==retainedGlass&&
+                  desktop_level::Above(dock.Handle(),dock.BarHandle()),
+                  "grouped taskbar preview preserves the ordered Dock pair and its material route");
             policy={};policy.foreignForeground=true;Update(policy);
             SendMessageW(dock.Handle(),desktop_level::Message(),0,0);Pump(20);
             Check(IsWindowVisible(dock.Handle())&&IsWindowVisible(dock.BarHandle())&&
-                  Surface(dock.BarHandle())==retainedGlass,
-                  "selecting a window from grouped taskbar preview never recreates the material");
+                  Surface(dock.BarHandle())==retainedGlass&&desktop_level::Above(dock.Handle(),dock.BarHandle()),
+                  "selecting a window preserves the ordered pair without recreating material");
         }
         policy.foreignForeground=true;policy.fullscreen={info.rcMonitor};Update(policy);
         SendMessageW(dock.Handle(),desktop_level::Message(),0,0);
@@ -1286,8 +925,14 @@ int Scenario() {
         Check(IsWindowVisible(dock.Handle())&&IsWindowVisible(dock.BarHandle()),"exclusive protection exit restores Dock");
         Stop();contextReader={};
     }
-    Check(WaitFor([&] { return Surface(dock.BarHandle())!=nullptr; },3000),
-          "real glass is recreated after fullscreen suppression");
+    if(frostedGpu)
+        Check(WaitFor([&] { return Surface(dock.BarHandle())!=nullptr; },3000),
+              "real frosted glass is recreated after fullscreen suppression");
+    else
+        Check(Surface(dock.BarHandle())==nullptr&&dock.LayersVisible()&&
+              IsWindowVisible(dock.Handle())&&IsWindowVisible(dock.BarHandle())&&
+              desktop_level::Above(dock.Handle(),dock.BarHandle()),
+              "compatible frosted route restores the visible ordered pair without a GPU surface");
     dock.Stop();
     Check(!dock.Visible() && !IsWindow(dock.Handle()), "stop retires windows and event hooks");
     Check(dock.Show(items, true), "restart reattaches layer watcher");
@@ -1298,10 +943,16 @@ int Scenario() {
           "Dock recognizes its target's owned dialog but not unrelated foreground windows");
     DestroyWindow(ownedPopup);
     ShowWindow(app, SW_MINIMIZE);
-    Check(dock_sources::FocusWindow(reinterpret_cast<std::uint64_t>(app)) && !IsIconic(app),
+    Check(WaitFor([&]{return IsIconic(app)!=FALSE;},700),"external window is minimized before testing preview");
+    // FocusWindow may return false while the single asynchronous restore is
+    // pending. The user-visible result, not an immediate cross-thread snapshot,
+    // is the success condition; do not send a second restore.
+    dock_sources::FocusWindow(reinterpret_cast<std::uint64_t>(app));
+    Check(WaitFor([&]{return IsWindowVisible(app)&&!IsIconic(app);},1200),
           "preview selection restores the selected external window");
-    Check(dock_sources::FocusWindow(reinterpret_cast<std::uint64_t>(app)) && !IsIconic(app),
-          "selecting the same preview again never minimizes it");
+    Check(dock_sources::FocusWindow(reinterpret_cast<std::uint64_t>(app)), "select the same preview again");
+    Pump(150);
+    Check(!IsIconic(app),"selecting the same preview again never minimizes it");
     std::string executable;
     for (const auto& window : dock_sources::ProgramWindows())
         if (window.handle == reinterpret_cast<std::uint64_t>(app)) executable = window.executable;
@@ -1576,8 +1227,7 @@ int wmain(int argc, wchar_t** argv) {
         return 0;
     }
     if (argc > 1 && wcscmp(argv[1], L"--scenario") == 0) return Scenario();
-    if (argc > 1 && wcscmp(argv[1], L"--compact-scenario") == 0) return CompactScenario();
-    if (argc > 1 && wcscmp(argv[1], L"--live-appbar") == 0) return LiveCompactReservation();
+    if (argc > 1 && wcscmp(argv[1], L"--tray-scenario") == 0) return TrayScenario();
     if (argc > 1 && wcscmp(argv[1], L"--handoff-recovery-scenario") == 0) return HandoffRecoveryScenario();
     if (argc > 1 && wcscmp(argv[1], L"--handoff-recovery") == 0) {
         const auto name=L"LumeHandoffRecovery-"+std::to_wstring(GetCurrentProcessId());
@@ -1595,15 +1245,16 @@ int wmain(int argc, wchar_t** argv) {
     if (argc > 1 && wcscmp(argv[1], L"--hidden-taskbar-scenario") == 0) return HiddenTaskbarScenario();
     const bool hiddenTaskbar = argc > 1 && wcscmp(argv[1], L"--hidden-taskbar") == 0;
     const bool nativeLock = argc > 1 && wcscmp(argv[1], L"--native-lock") == 0;
-    if (nativeLock || hiddenTaskbar || (argc > 1 && wcscmp(argv[1], L"--compact") == 0)) {
-        const std::wstring name = L"LumeCompactDockTest-" + std::to_wstring(GetCurrentProcessId());
+    const bool tray=argc>1&&wcscmp(argv[1],L"--tray")==0;
+    if (nativeLock || hiddenTaskbar || tray) {
+        const std::wstring name = L"LumeDockModeTest-" + std::to_wstring(GetCurrentProcessId());
         HDESK desktop = CreateDesktopW(name.c_str(), nullptr, nullptr, 0, GENERIC_ALL, nullptr);
-        Check(desktop != nullptr, "create distinct compact test desktop");
+        Check(desktop != nullptr, "create distinct Dock test desktop");
         DWORD code = 1;
         {
-            Child scenario(nativeLock ? L"--native-lock-scenario" : hiddenTaskbar ? L"--hidden-taskbar-scenario" : L"--compact-scenario", std::wstring(L"WinSta0\\") + name);
-            Check(WaitForSingleObject(scenario.process.hProcess, nativeLock ? 20000 : 12000) == WAIT_OBJECT_0, "compact fixture completes");
-            Check(GetExitCodeProcess(scenario.process.hProcess, &code), "read compact fixture result");
+            Child scenario(nativeLock ? L"--native-lock-scenario" : hiddenTaskbar ? L"--hidden-taskbar-scenario" : L"--tray-scenario", std::wstring(L"WinSta0\\") + name);
+            Check(WaitForSingleObject(scenario.process.hProcess, nativeLock ? 20000 : 12000) == WAIT_OBJECT_0, "Dock mode/tray fixture completes");
+            Check(GetExitCodeProcess(scenario.process.hProcess, &code), "read Dock mode/tray fixture result");
         }
         CloseDesktop(desktop);
         return static_cast<int>(code);

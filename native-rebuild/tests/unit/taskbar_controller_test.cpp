@@ -33,6 +33,8 @@ public:
     bool autoHide = false, core = false, failRestore = false, failStart = false;
     bool fullyHidden = false, failHide = false;
     bool lastRestoredVisible = true;
+    bool simulateWin11Visibility=false;
+    unsigned nativeRestores=0;
     unsigned inPlaceHides=0, styledRestores=0;
     std::vector<Visibility> visibility;
     Mode mode = Mode::Classic;
@@ -47,7 +49,9 @@ public:
     Error SetAutoHide(bool v) override {
         Record before; Check(files && Decode(files->data.at("taskbar.json"), before) && before.ownsAutoHide,
                              "durable auto-hide recovery precedes system mutation");
-        ++touches; ++writes; autoHide = v; return Error::None;
+        ++touches; ++writes; autoHide = v;
+        if (simulateWin11Visibility) for(auto& bar:visibility)bar.visible=false;
+        return Error::None;
     }
     Error ReadVisibility(std::vector<Visibility>& out) override {
         out = visibility; return out.empty() ? Error::Discover : Error::None;
@@ -59,7 +63,9 @@ public:
         for (const auto& item : before.hiddenTaskbars) if (SameTarget(item, value)) found = true;
         Check(found, "visibility is durable before hiding any taskbar");
         if (failHide) return Error::ApplyVisibility;
-        fullyHidden = true; return Error::None;
+        fullyHidden = true;
+        if (simulateWin11Visibility) for(auto& bar:visibility)bar.visible=false;
+        return Error::None;
     }
     Error HideInPlace(const Visibility& target) override { ++inPlaceHides; return Hide(target); }
     unsigned nativeOrderChecks=0;
@@ -71,6 +77,10 @@ public:
     RestoreResult RestoreVisibility(const Visibility& original) override {
         if (failRestore) return RestoreResult::Failed;
         lastRestoredVisible = original.visible;
+        if(simulateWin11Visibility){
+            ++nativeRestores;
+            for(auto& bar:visibility)if(SameTarget(bar,original))bar.visible=original.visible;
+        }
         fullyHidden = false; return RestoreResult::Restored;
     }
     Error ReadClassic(std::vector<Appearance>& out) override { ++touches; out = windows; return readClassicError; }
@@ -106,6 +116,60 @@ public:
 }
 #include "core/taskbar/edition_lock.h"
 int main() {
+    for (auto mode:{Mode::Windows11X64,Mode::Windows11Arm64}) {
+        for (bool originalAutoHide:{false,true}) {
+            Files files; RecordStore store(files); Port port; port.files=&files;
+            port.mode=mode; port.autoHide=originalAutoHide; port.simulateWin11Visibility=true;
+            Visibility bar; bar.window=12; bar.process=34; bar.processCreated=56;
+            bar.visible=!originalAutoHide; port.visibility={bar};
+            maximizedTaskbarMode=MaximizedTaskbarMode::Native; editionUnlocked=false;
+            dockOwner=DockOwner::Dock;
+            Controller c(store,"taskbar.json",port);
+            c.SetAutoHideDemand(true);
+            Check(c.Tick()&&port.fullyHidden,"Win11 Dock hides native taskbar");
+            dockOwner=DockOwner::Windows; c.SetAutoHideDemand(false);
+            Check(c.Tick()&&port.autoHide==originalAutoHide&&!port.fullyHidden,
+                  "Win11 handoff restores original auto-hide");
+            Check(port.visibility.front().visible==!originalAutoHide,
+                  "Win11 restores visibility after asynchronous ABM changes, not before");
+            port.visibility.front().visible=false; // Explorer's delayed hide after restore
+            const auto prior=port.nativeRestores;
+            c.ConfirmNativeReveal();
+            Check(port.visibility.front().visible==!originalAutoHide,
+                  "Win11 bounded compensation works with beauty preference off");
+            Check(port.nativeRestores==prior+(originalAutoHide?0u:1u),
+                  "Win11 never forces show with original auto-hide on");
+            dockOwner=DockOwner::Fullscreen; c.SetAutoHideDemand(true);
+            Check(c.Tick()&&port.fullyHidden,"Win11 fullscreen still hides");
+            const auto game=port.nativeRestores; c.ConfirmNativeReveal();
+            Check(port.nativeRestores==game&&!port.visibility.front().visible,
+                  "Win11 compensation cannot reveal over fullscreen");
+            editionUnlocked=true; maximizedTaskbarMode=MaximizedTaskbarMode::Hidden;
+            dockOwner=DockOwner::Windows; c.SetAutoHideDemand(false);
+            Check(c.Tick(),"Win11 manual unlock in Hidden maximized mode");
+            port.visibility.front().visible=false; c.ConfirmNativeReveal();
+            Check(port.visibility.front().visible==!originalAutoHide,
+                  "Win11 explicit manual unlock restores native reveal independently of maximized preference");
+            editionUnlocked=false; maximizedTaskbarMode=MaximizedTaskbarMode::NativeOnly;
+            for(bool maximized:{false,true,false}){
+                dockOwner=ApplyTaskbarMode(WindowOwner(true,maximized,false),maximizedTaskbarMode.load(),false);
+                c.SetAutoHideDemand(RequiresNativeTaskbarHide(dockOwner.load()));
+                Check(dockOwner==DockOwner::Windows&&c.Tick()&&port.autoHide==originalAutoHide&&!port.fullyHidden,
+                      "Win11 permanent native mode preserves original auto-hide while desktop/app changes");
+            }
+            dockOwner=ApplyTaskbarMode(DockOwner::Fullscreen,MaximizedTaskbarMode::NativeOnly,false);
+            c.SetAutoHideDemand(true);
+            Check(c.Tick()&&port.fullyHidden,"Win11 permanent native mode still respects full-screen protection");
+            dockOwner=ApplyTaskbarMode(DockOwner::Dock,MaximizedTaskbarMode::NativeOnly,false);
+            c.SetAutoHideDemand(false);
+            Check(c.Tick()&&!port.fullyHidden&&port.autoHide==originalAutoHide,
+                  "Win11 native-only fullscreen exit restores original taskbar behavior");
+            dockOwner=DockOwner::Inactive; editionUnlocked=false;
+            maximizedTaskbarMode=MaximizedTaskbarMode::Native;
+            Check(c.Shutdown()&&port.autoHide==originalAutoHide,"Win11 exit preserves original auto-hide");
+        }
+    }
+
     {
         Files files; RecordStore store(files); Port port; port.files=&files;
         Preferences prefs; prefs.enabled=true; prefs.transparentTaskbar=true;
@@ -129,9 +193,9 @@ int main() {
         editionUnlocked=true; dockOwner=DockOwner::Fullscreen;
         c.RefreshUnlockedStartAccent();
         Check(port.windows.front().accent==0,"game itself never uses Start recovery");
-        dockOwner=DockOwner::Windows; maximizedTaskbarMode=MaximizedTaskbarMode::Compact;
+        dockOwner=DockOwner::Windows; maximizedTaskbarMode=MaximizedTaskbarMode::Hidden;
         c.RefreshUnlockedStartAccent();
-        Check(port.windows.front().accent==0,"compact mode unchanged");
+        Check(port.windows.front().accent==0,"hidden mode unchanged");
         maximizedTaskbarMode=MaximizedTaskbarMode::Native; editionUnlocked=false;
         dockOwner=DockOwner::Inactive; port.readClassicError=Error::None;
         Check(c.Shutdown()&&port.windows.front().accent==3,"Start refresh preserves original on exit");
@@ -189,8 +253,15 @@ int main() {
         maximizedTaskbarMode=MaximizedTaskbarMode::Native;dockOwner=DockOwner::Windows;c.SetAutoHideDemand(false);
         Check(c.Tick()&&!port.fullyHidden&&!port.autoHide&&!c.Journal().ownsAutoHide,
               "returning to native maximized mode restores the user's former auto-hide state");
-        maximizedTaskbarMode=MaximizedTaskbarMode::Compact;dockOwner=DockOwner::Dock;c.SetAutoHideDemand(true);
-        Check(c.Tick()&&port.autoHide&&c.Journal().ownsAutoHide,"compact mode keeps original auto-hide policy");
+        maximizedTaskbarMode=MaximizedTaskbarMode::NativeOnly;
+        for(bool maximized:{false,true,false}){
+            dockOwner=ApplyTaskbarMode(WindowOwner(true,maximized,false),maximizedTaskbarMode.load(),false);
+            c.SetAutoHideDemand(RequiresNativeTaskbarHide(dockOwner.load()));
+            Check(dockOwner==DockOwner::Windows&&c.Tick()&&!port.autoHide&&!port.fullyHidden,
+                  "native-only mode never takes Explorer away on desktop or ordinary/maximized windows");
+        }
+        Check(ApplyTaskbarMode(DockOwner::Fullscreen,MaximizedTaskbarMode::NativeOnly,false)==DockOwner::Fullscreen,
+              "native-only mode respects true fullscreen");
         maximizedTaskbarMode=MaximizedTaskbarMode::Native;dockOwner=DockOwner::Inactive;c.SetAutoHideDemand(false);
         Check(c.Shutdown()&&!port.fullyHidden&&!port.autoHide&&port.windows[0].accent==3,"restores native original state");
     }
@@ -417,6 +488,42 @@ int main() {
               "unavailable transparency payload cannot block independent auto-hide recovery");
         missing.transparencyAcquireError = Error::None;
         Check(c.Shutdown() && !c.Snapshot().pendingRecovery, "restored payload finishes remaining recovery");
+    }
+    for(auto mode:{Mode::Classic,Mode::Windows11X64})for(bool original:{false,true}){
+        Files lifecycleFiles;RecordStore lifecycleStore(lifecycleFiles);Port lifecyclePort;lifecyclePort.files=&lifecycleFiles;lifecyclePort.mode=mode;lifecyclePort.autoHide=original;
+        Visibility tray;tray.window=12;tray.process=33;tray.processCreated=45;lifecyclePort.visibility={tray};
+        Preferences prefs;prefs.enabled=true;prefs.transparentTaskbar=false;prefs.autoHideTaskbar=true;
+        dockOwner=DockOwner::Windows;
+        {
+            Controller first(lifecycleStore,"taskbar.json",lifecyclePort);
+            Check(first.Apply(prefs)&&lifecyclePort.autoHide&&!lifecyclePort.fullyHidden,"explicit auto-hide applies when Windows owns the taskbar");
+            dockOwner=DockOwner::Dock;first.SetAutoHideDemand(true);
+            Check(first.Tick()&&lifecyclePort.autoHide&&lifecyclePort.fullyHidden,"Dock retains independent fully-hidden policy");
+            dockOwner=DockOwner::Windows;first.SetAutoHideDemand(false);
+            Check(first.Tick()&&lifecyclePort.autoHide&&!lifecyclePort.fullyHidden,"Windows owner keeps explicit edge auto-hide but restores visibility receipts");
+            dockOwner=DockOwner::Inactive;
+            Check(first.Shutdown()&&lifecyclePort.autoHide==original&&first.Journal().preferences==prefs&&!first.Snapshot().pendingRecovery,
+                "shutdown restores pre-session auto-hide without erasing the saved switch");
+        }
+        dockOwner=DockOwner::Windows;
+        {
+            Controller restarted(lifecycleStore,"taskbar.json",lifecyclePort);
+            Check(restarted.Tick()&&lifecyclePort.autoHide&&restarted.Journal().preferences==prefs,"startup reapplies saved auto-hide");
+            // Deliberately omit shutdown: the next controller replays the durable receipt.
+        }
+        {
+            Controller recovery(lifecycleStore,"taskbar.json",lifecyclePort);
+            Check(recovery.Tick()&&lifecyclePort.autoHide,"recovery restores stale ownership before applying this session's preference");
+            auto disabled=prefs;disabled.enabled=false;
+            Check(recovery.Apply(disabled)&&lifecyclePort.autoHide==original&&!recovery.Snapshot().pendingRecovery,
+                "disabling restores the original Windows state after recovery");
+            const auto priorWrites=lifecyclePort.writes;
+            disabled.autoHideTaskbar=false;
+            Check(recovery.Apply(disabled)&&lifecyclePort.autoHide==original&&lifecyclePort.writes==priorWrites,
+                "an inactive feature and off switch do not modify native settings");
+            dockOwner=DockOwner::Inactive;
+            Check(recovery.Shutdown(),"disabled taskbar exits cleanly");
+        }
     }
     {
         // A Lume surface may demand auto-hide independently of taskbar preferences.

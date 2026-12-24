@@ -130,7 +130,9 @@ struct TaskbarRuntime::Impl {
             std::lock_guard<std::mutex> lock(mutex);
             if (next) pending = *next;
             if (demand) demandValue = *demand; // No worker runs, so the mutex owns it.
-            if (!next && !demandValue && !revealUntil && !status.state.preferences.enabled && !status.state.pendingRecovery) return true;
+            const bool win11Reveal=nativeReveal&&
+                (status.state.mode==taskbar::Mode::Windows11X64||status.state.mode==taskbar::Mode::Windows11Arm64);
+            if (!next && !demandValue && !revealUntil && !win11Reveal && !status.state.preferences.enabled && !status.state.pendingRecovery) return true;
             requestEvent = CreateEventW(nullptr, TRUE, FALSE, nullptr);
             if (!requestEvent) { status.state.error = taskbar::Error::Watch; return false; }
             cancel = false; status.worker = true; status.applying = true;
@@ -206,17 +208,20 @@ struct TaskbarRuntime::Impl {
                 : reloaded ? controller->Tick()
                 : taskbar::RequiresExplicitRetry(before.error) && (before.active || before.pendingRecovery)
                     ? controller->MaintainHiding() : controller->Tick();
+            const auto revealMode=controller->Snapshot().mode;
+            const bool win11Reveal=revealMode==taskbar::Mode::Windows11X64||revealMode==taskbar::Mode::Windows11Arm64;
             const bool nativeRevealActive=nativeRevealDeadline>GetTickCount64() && !demand &&
                 taskbar::dockOwner.load()==taskbar::DockOwner::Windows &&
-                taskbar::SelectsNativeTaskbar(taskbar::maximizedTaskbarMode.load()) &&
-                controller->Snapshot().mode==taskbar::Mode::Classic;
+                (taskbar::SelectsNativeTaskbar(taskbar::maximizedTaskbarMode.load()) ||
+                 (win11Reveal&&taskbar::editionUnlocked.load())) &&
+                (revealMode==taskbar::Mode::Classic||win11Reveal);
             const auto revealError=controller->Snapshot().error;
             const bool manualPriority=nativeRevealActive&&manualStarted&&GetTickCount64()-manualStarted<ManualFullscreenPriorityMs&&
                 taskbar::editionUnlocked.load()&&!cancel.load();
             // A transient accent discovery failure must not postpone visibility
             // once the existing native surface is ready to be restored. The
             // controller still verifies owner, auto-hide, receipt and style.
-            if (nativeRevealActive && !cancel.load() && (ok || (manualPriority && TransientNativeReveal(revealError))))
+            if (nativeRevealActive && !cancel.load() && (win11Reveal || ok || (manualPriority && TransientNativeReveal(revealError))))
                 controller->ConfirmNativeReveal();
             // Start/Search can reset the native accent after its reveal. Do
             // not wait through multi-second generic discovery backoff while
@@ -243,12 +248,16 @@ struct TaskbarRuntime::Impl {
                 std::lock_guard<std::mutex> lock(mutex);
                 if (stopped || pending || pendingDemand) continue;
                 accepted.reset(); // Settled failures remain failures; exit only flushes unfinished requests.
-                if ((!state.active || watchFailed) && !state.pendingRecovery) status.worker = false;
+                if ((!state.active || watchFailed) && !state.pendingRecovery && !(win11Reveal&&nativeRevealActive)) status.worker = false;
             }
-            if ((!state.active || watchFailed) && !state.pendingRecovery) {
+            if ((!state.active || watchFailed) && !state.pendingRecovery && !(win11Reveal&&nativeRevealActive)) {
                 watch.Stop(); CloseEvent(); Publish(true, watchError); return;
             }
-            if (taskbar::RequiresExplicitRetry(state.error)) {
+            if (win11Reveal && nativeRevealActive) {
+                // Bounded visibility settling regardless of optional core status.
+                due=(std::min)(nativeRevealDeadline,GetTickCount64()+NativeRevealPollMs);
+                settle=true;
+            } else if (taskbar::RequiresExplicitRetry(state.error)) {
                 // A transparency failure must not disable the independent hide
                 // maintenance cadence, nor restart the known-failing core.
                 due = state.active || state.pendingRecovery ? GetTickCount64() + 1000 : 0;

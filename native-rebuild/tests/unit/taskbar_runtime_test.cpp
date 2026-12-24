@@ -178,6 +178,9 @@ struct Shared {
     std::atomic_int acquired{0}, applied{0}, released{0}, active{0}, starts{0}, stops{0}, resets{0};
     std::atomic_bool autoHide{false}, blockStart{false}, failAutoHide{false}, proofApplied{false}, reloadReady{false};
     std::atomic<Error> startError{Error::None};
+    bool simulateVisibility=false;
+    std::atomic_bool nativeVisible{true};
+    std::atomic_int visibilityRestores{0};
 };
 class Port final : public ITaskbarPort {
 public:
@@ -192,7 +195,23 @@ public:
     Error SetAutoHide(bool value) override {
         ++shared.applied;
         if (shared.failAutoHide) return Error::ApplyAutoHide;
-        shared.autoHide = value; return Error::None;
+        shared.autoHide = value;
+        if(shared.simulateVisibility)shared.nativeVisible=false;
+        return Error::None;
+    }
+    Error ReadVisibility(std::vector<Visibility>& out) override {
+        if(!shared.simulateVisibility)return Error::Unsupported;
+        Visibility bar; bar.window=12; bar.process=34; bar.processCreated=56;
+        bar.visible=shared.nativeVisible; out={bar}; return Error::None;
+    }
+    Error Hide(const Visibility&) override {
+        if(!shared.simulateVisibility)return Error::Unsupported;
+        shared.nativeVisible=false; return Error::None;
+    }
+    RestoreResult RestoreVisibility(const Visibility& bar) override {
+        if(!shared.simulateVisibility)return RestoreResult::Failed;
+        shared.nativeVisible=bar.visible; ++shared.visibilityRestores;
+        return RestoreResult::Restored;
     }
     Error ReadClassic(std::vector<Appearance>&) override { Check(false, "Windows 11 never applies Win10 accent"); return Error::None; }
     Error MakeTransparent(const Appearance&) override { return Error::ApplyAppearance; }
@@ -989,6 +1008,46 @@ int main(int count, char** args) {
         const int stopped = writes;
         Sleep(250);
         Check(writes == stopped, "classic maintenance stops after shutdown");
+    }
+    {
+        Files modernFiles; Shared modernState; modernState.simulateVisibility=true;
+        TaskbarRuntime modern(paths, {}, &modernFiles,
+            [&](const auto&, const auto& cancel) { return std::make_unique<Port>(modernState,cancel); });
+        maximizedTaskbarMode=MaximizedTaskbarMode::Native; editionUnlocked=false;
+        dockOwner=DockOwner::Dock;
+        Check(modern.RequireAutoHide(true)&&Wait([&]{
+            return modern.Snapshot().state.hideApplied&&!modernState.nativeVisible.load();
+        }),"Win11 Dock full-hide starts with beauty disabled");
+        dockOwner=DockOwner::Windows;
+        Check(modern.RequireAutoHide(false,true)&&Wait([&]{
+            return modernState.nativeVisible.load()&&!modernState.autoHide.load()&&
+                !modern.Snapshot().applying;
+        }),"Win11 maximized handoff restores visible native bar");
+        const auto first=modernState.visibilityRestores.load();
+        modernState.nativeVisible=false;
+        Check(Wait([&]{return modernState.nativeVisible.load()&&modernState.visibilityRestores.load()>first;},700),
+            "Win11 bounded worker re-shows a delayed Explorer hide despite disabled beauty");
+        Check(Wait([&]{return !modern.Snapshot().worker;},1800),
+            "Win11 reveal deadline releases disabled worker");
+        const auto settled=modernState.visibilityRestores.load();
+        modernState.nativeVisible=false; Sleep(120);
+        Check(modernState.visibilityRestores.load()==settled&&!modernState.nativeVisible,
+            "Win11 disabled worker does not maintain visibility indefinitely");
+        editionUnlocked=true; maximizedTaskbarMode=MaximizedTaskbarMode::Hidden;
+        Check(modern.RequireAutoHide(false,true)&&Wait([&]{
+            return modernState.nativeVisible.load()&&modernState.visibilityRestores.load()>settled;
+        },700),"Win11 same-owner manual unlock restarts the bounded worker");
+        dockOwner=DockOwner::Fullscreen;
+        Check(modern.RequireAutoHide(true)&&Wait([&]{
+            return modern.Snapshot().state.hideApplied&&!modernState.nativeVisible.load()&&
+                modern.Snapshot().state.autoHideDemand;
+        }),"Win11 fullscreen cancels the pending native reveal");
+        const auto stopped=modernState.visibilityRestores.load();
+        Sleep(250);
+        Check(!modernState.nativeVisible&&modernState.visibilityRestores.load()==stopped&&modernState.starts==0,
+            "Win11 never reveals over fullscreen or starts transparency during these handoffs");
+        dockOwner=DockOwner::Inactive; editionUnlocked=false; maximizedTaskbarMode=MaximizedTaskbarMode::Native;
+        Check(modern.Shutdown()&&!modernState.autoHide,"Win11 handoff worker exits restoring original auto-hide");
     }
     std::cout << "taskbar runtime passed\n";
 }

@@ -173,7 +173,7 @@ struct NativeWidgetWindow::State {
         return widget_corner::PanelRadius(ports.glassScope,width,height);
     }
     bool CloseAt(float x,float y)const{return ports.showCloseButton&&x>=Width()-26&&x<Width()-6&&y>=4&&y<24;}
-    bool UseAcrylic() const { return !prefs.transparent && !prefs.solid && (prefs.acrylic || (edition::compat.load() && ports.glass && !ports.bottom)); }
+    bool UseAcrylic() const { return !prefs.transparent && !prefs.solid && (prefs.acrylic || (edition::DrawnGlass(prefs.frosted) && ports.glass && !ports.bottom)); }
     bool Paint(const RECT* placement=nullptr){
         if(!window||!canvas||stopping)return false;
         const auto w=placement?static_cast<float>(placement->right-placement->left)*96/dpi:Width();
