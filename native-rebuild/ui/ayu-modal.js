@@ -11,16 +11,16 @@ const copy = {
     updateTitle: "发现新版本",
     updateVersion: version => `阿虞桌面 ${version}`,
     updateBody: "新版本已发布",
-    updateReady: "更新已下载，安装后即可使用",
+    updateReady: "已下载并通过 SHA256 校验。安装包尚未签名，确认更新后打开安装器。",
     updateDownloading: "正在下载更新",
     updateInstalling: "正在启动安装器",
     updateBlocked: "此版本暂不支持直接安装更新",
     updateCurrent: "已是最新版本",
     updateFailed: "更新失败",
-    updateRetry: "请稍后重试",
+    updateRetry: "请稍后重试，或手动前往 GitHub 下载更新。",
     later: "稍后",
-    download: "下载并安装",
-    install: "立即安装",
+    download: "下载更新",
+    install: "立即更新",
     close: "关闭",
   },
   en: {
@@ -32,16 +32,16 @@ const copy = {
     updateTitle: "Update available",
     updateVersion: version => `Ayu Desktop ${version}`,
     updateBody: "A new version is ready to download.",
-    updateReady: "The update is downloaded and ready to install.",
+    updateReady: "Downloaded and SHA256 verified. The installer is unsigned; confirm to open it.",
     updateDownloading: "Downloading update",
     updateInstalling: "Starting the installer.",
     updateBlocked: "Direct installation is not supported in this version.",
     updateCurrent: "You are up to date",
     updateFailed: "Update failed",
-    updateRetry: "Please try again later.",
+    updateRetry: "Please try again later, or download the update manually from GitHub.",
     later: "Later",
-    download: "Download and install",
-    install: "Install now",
+    download: "Download update",
+    install: "Update now",
     close: "Close",
   },
 };
@@ -62,6 +62,7 @@ export function createLumeModalController(document, {
   onUpdateDownload = () => {},
   onUpdateInstall = () => {},
   language = "zh-CN",
+  downloadViaBrowser = false,
 } = {}) {
   if (!document?.body) throw new TypeError("A document with a body is required");
   const t = () => copy[language] || copy["zh-CN"];
@@ -77,6 +78,7 @@ export function createLumeModalController(document, {
       <h2 class="lume-modal__title" data-lume-modal-title></h2>
       <p class="lume-modal__version" data-lume-modal-version hidden></p>
       <p class="lume-modal__body" data-lume-modal-body></p>
+      <progress class="lume-modal__update-progress" data-lume-modal-progress max="100" value="0" hidden></progress>
       <div class="lume-modal__actions">
         <button type="button" class="lume-modal__button" data-lume-modal-secondary></button>
         <button type="button" class="lume-modal__button lume-modal__button--primary" data-lume-modal-primary></button>
@@ -87,6 +89,7 @@ export function createLumeModalController(document, {
   const title = dialog.querySelector("[data-lume-modal-title]");
   const version = dialog.querySelector("[data-lume-modal-version]");
   const body = dialog.querySelector("[data-lume-modal-body]");
+  const progress = dialog.querySelector("[data-lume-modal-progress]");
   const close = dialog.querySelector("[data-lume-modal-close]");
   const secondary = dialog.querySelector("[data-lume-modal-secondary]");
   const primary = dialog.querySelector("[data-lume-modal-primary]");
@@ -138,20 +141,24 @@ export function createLumeModalController(document, {
     const bodyText = quota ? (current.signedIn ? "" : labels.quotaGuest)
       : result ? (result.kind === "current" ? "" : result.kind === "error" ? labels.updateRetry : labels.updateBlocked)
       : downloading ? `${labels.updateDownloading} ${current.update.progress}%` : installing ? labels.updateInstalling
-      : install ? labels.updateReady : labels.updateBody;
+      : install ? labels.updateReady : downloadViaBrowser ? (language==="en" ? "Open the official Releases page and verify the SHA256 before installing." : "\u6253\u5f00 GitHub \u5b98\u65b9\u53d1\u884c\u9875\uff0c\u4e0b\u8f7d\u5e76\u6821\u9a8c SHA256 \u540e\u624b\u52a8\u5b89\u88c5\u3002") : labels.updateBody;
     setText(title, quota ? (current.signedIn ? labels.quotaTitle : labels.quotaGuestTitle) : result?.kind === "current" ? labels.updateCurrent
-      : result?.kind === "error" ? labels.updateFailed : labels.updateTitle);
+      : result?.kind === "error" ? labels.updateFailed
+      : downloading ? labels.updateDownloading : install ? (language==="en"?"Update ready":"更新已准备就绪") : labels.updateTitle);
     const versionText = quota ? "" : result ? (["incompatible","disabled"].includes(result.kind) ? result.updateVersion : "")
       : current.update.version;
     setText(version, versionText ? labels.updateVersion(text(versionText)) : "");
     setText(body, bodyText);
+    progress.hidden=!downloading;
+    progress.value=downloading?Math.max(0,Math.min(100,current.update.progress||0)):0;
     setText(primary, quota ? (current.signedIn ? labels.confirm : labels.login)
-      : result ? labels.confirm : install ? labels.install : labels.download);
-    setText(secondary, quota || result ? "" : labels.later);
+      : result ? labels.confirm : install ? labels.install : downloadViaBrowser ? (language==="en" ? "Open downloads" : "\u6253\u5f00\u4e0b\u8f7d") : labels.download);
+    setText(secondary, quota || result ? "" : downloading ? (language==="en"?"Continue in background":"后台下载") : labels.later);
     version.hidden = !versionText;
     body.hidden = !bodyText;
     secondary.hidden = quota || !!result;
     primary.disabled = !quota && !!current.busy;
+    if(downloading)setText(primary,String(current.update.progress)+"%");
     close.setAttribute("aria-label", labels.close);
     close.title = labels.close;
     dialog.lang = copy[language] ? language : "zh-CN";
@@ -198,6 +205,7 @@ export function createLumeModalController(document, {
     if (current?.kind === "update") {
       const updateVersion = current.update.version;
       if (action() === false) return;
+      if(downloadViaBrowser){closeDialog();return;}
       hiddenTransfer='';
       openDialog({kind:'update',update:{status:action===onUpdateInstall?'installing':'downloading',version:updateVersion,progress:0},busy:true});
       return;
@@ -255,8 +263,9 @@ export function createLumeModalController(document, {
       return openDialog({kind:"quota",signedIn});
     },
     showUpdate(update = {}) {
-      if (!["available","ready"].includes(update.status) || !text(update.version)) return false;
-      return openDialog({kind:"update",update:{...update},busy:false});
+      if (!["available","ready","downloading"].includes(update.status) || !text(update.version)) return false;
+      hiddenTransfer='';
+      return openDialog({kind:"update",update:{...update},busy:update.status==="downloading"});
     },
     showPageUpdateReminder(update = {}) {
       if (dialog.open || !text(update.version)) return false;

@@ -27,7 +27,13 @@ $names = @(
     'lume-native-clock-window-test',
     'lume-dynamic-island-test',
     'lume-compatible-material-test',
-    'lume-acrylic-background-test'
+    'lume-acrylic-background-test',
+    'ayu-release-update-test',
+    'ayu-update-session-test',
+    'lume-update-notification-policy-test',
+    'lume-update-notification-session-test',
+    'lume-application-settings-update-observer-test',
+    'lume-desktop-update-notification-test'
 )
 $raw = & ctest --test-dir $build --show-only=json-v1
 if ($LASTEXITCODE -ne 0) { throw 'CTest discovery failed' }

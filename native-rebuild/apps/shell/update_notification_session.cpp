@@ -164,7 +164,7 @@ struct UpdateNotificationSession::Impl : std::enable_shared_from_this<Impl> {
                 std::weak_ptr<Impl> weak = shared_from_this();
                 presenter = std::make_unique<platform::windows::UpdatePresenter>(instance, [weak] {
                     if (const auto self = weak.lock(); self && !self->stopped && !self->options.verification)
-                        ShellExecuteW(nullptr, L"open", L"https://lumedesktop.com/", nullptr, nullptr, SW_SHOWNORMAL);
+                        ShellExecuteW(nullptr, L"open", L"https://github.com/ayu045512/ayu-desktop/releases", nullptr, nullptr, SW_SHOWNORMAL);
                 });
             }
             presenter->SetLanguage(english);
@@ -227,6 +227,7 @@ struct UpdateNotificationSession::Impl : std::enable_shared_from_this<Impl> {
             }
         }
         const bool manual = manualPending;
+        if (!manual && !remindersEnabled && !options.verification) return;
         const bool pollDue = !lastProbe || now.localDay != lastProbe->localDay ||
             now.utcMillis - lastProbe->utcMillis >= RetryNetwork;
         const bool reminderDue = remindersEnabled && policy->ReminderCheckDue(now, lastProbe ? lastProbe->utcMillis : 0);

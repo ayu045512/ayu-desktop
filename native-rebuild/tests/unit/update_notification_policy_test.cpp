@@ -61,7 +61,7 @@ void NewReleaseSameDay() {
 void OldAndInstalled() {
     File file; Policy policy(file); int shown = 0;
     Check(policy.Load(), "load old release fixture");
-    const auto old = EvaluateManifest(R"({"version":"1.0.1","downloadUrl":"https://lumedesktop.com/downloads/LumeSetup-1.0.1.exe"})");
+    const auto old = EvaluateManifest(R"({"version":"0.9.9","downloadUrl":"https://lumedesktop.com/downloads/LumeSetup-0.9.9.exe"})");
     Check(policy.Complete(false, old, Today, [&](const Notice&) { ++shown; return true; }) && shown == 0,
           "official older Electron manifest stays silent automatically");
     Check(!policy.AutomaticDue(Today), "successful current check is persisted");
@@ -74,7 +74,7 @@ void Manual() {
     File file; Policy policy(file); std::vector<Notice> notices;
     Check(policy.Load(), "load manual fixture");
     const auto show = [&](const Notice& n) { notices.push_back(n); return true; };
-    Check(policy.Complete(true, {{"current", "1.0.1", 0}, {}}, Today, show), "manual current has a visible result");
+    Check(policy.Complete(true, {{"current", CurrentVersion, 0}, {}}, Today, show), "manual current has a visible result");
     Check(policy.Complete(true, {{"error", {}, 0}, "update-offline"}, Today, show), "manual network failure remains visible");
     Check(policy.Complete(true, Newer(), Today, show) && policy.Complete(true, Newer(), Today, show),
           "manual checks bypass daily suppression");

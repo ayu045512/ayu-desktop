@@ -7,7 +7,7 @@
 namespace lume::ui {
 enum class ApplicationSettingsAction {
     Snapshot, Language, UiTheme, BalancedMode, PerformanceSettings, Autostart, UpdateReminders,
-    CheckUpdate, DownloadUpdate, InstallUpdate,
+    CheckUpdate, DownloadUpdate, InstallUpdate, OpenRelease, Rollback,
     ChooseWallpaperDirectory, SetWallpaperDirectory, ChooseDataDirectory, InterfaceScale, PreviewInterfaceScale, ChooseGame, RemoveGame
 };
 struct ApplicationSettingsPageCommand {

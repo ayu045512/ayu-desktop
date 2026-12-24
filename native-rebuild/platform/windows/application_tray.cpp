@@ -51,6 +51,7 @@ bool ApplicationTray::AddIcon() {
     return Shell_NotifyIconW(NIM_ADD, &icon) != FALSE;
 }
 bool ApplicationTray::ShowDiagnosticNotice(bool english) {
+    balloonAction_=TrayAction::OpenDiagnostics;
     if(!window_)return false;
     NOTIFYICONDATAW notice{};
     notice.cbSize=sizeof(notice);notice.hWnd=window_;notice.uID=1;
@@ -64,12 +65,22 @@ bool ApplicationTray::ShowDiagnosticNotice(bool english) {
     return Shell_NotifyIconW(NIM_MODIFY,&notice)!=FALSE;
 }
 bool ApplicationTray::ShowNotice(const std::wstring& title, const std::wstring& text) {
+    balloonAction_=TrayAction::OpenDiagnostics;
     if(!window_)return false;
     NOTIFYICONDATAW notice{};
     notice.cbSize=sizeof(notice);notice.hWnd=window_;notice.uID=1;
     notice.uFlags=NIF_INFO;notice.dwInfoFlags=NIIF_WARNING;
     lstrcpynW(notice.szInfoTitle,title.c_str(),static_cast<int>(sizeof(notice.szInfoTitle)/sizeof(wchar_t)));
     lstrcpynW(notice.szInfo,text.c_str(),static_cast<int>(sizeof(notice.szInfo)/sizeof(wchar_t)));
+    return Shell_NotifyIconW(NIM_MODIFY,&notice)!=FALSE;
+}
+bool ApplicationTray::ShowUpdateNotice(const std::wstring& title,const std::wstring& text){
+    if(!window_)return false;
+    NOTIFYICONDATAW notice{};notice.cbSize=sizeof(notice);notice.hWnd=window_;notice.uID=1;
+    notice.uFlags=NIF_INFO;notice.dwInfoFlags=NIIF_INFO;
+    lstrcpynW(notice.szInfoTitle,title.c_str(),static_cast<int>(sizeof(notice.szInfoTitle)/sizeof(wchar_t)));
+    lstrcpynW(notice.szInfo,text.c_str(),static_cast<int>(sizeof(notice.szInfo)/sizeof(wchar_t)));
+    balloonAction_=TrayAction::OpenUpdates;
     return Shell_NotifyIconW(NIM_MODIFY,&notice)!=FALSE;
 }
 bool ApplicationTray::Create(HINSTANCE instance, std::function<void(TrayAction)> handler,
@@ -118,7 +129,7 @@ LRESULT CALLBACK ApplicationTray::WindowProc(HWND hwnd,UINT message,WPARAM wpara
     if (message == lume::window_ids::TrayOpenMessage) { if (self->handler_) self->handler_(TrayAction::Open); return 0; }
     if (message == kTrayMessage) {
         if (lparam == WM_LBUTTONDBLCLK) { if(self->handler_&&NativeTrayOpen(hwnd,wparam)) self->handler_(TrayAction::Open); }
-        else if(lparam == NIN_BALLOONUSERCLICK) { if(self->handler_) self->handler_(TrayAction::OpenDiagnostics); }
+        else if(lparam == NIN_BALLOONUSERCLICK) { if(self->handler_) self->handler_(self->balloonAction_); }
         else if(lparam == WM_RBUTTONUP || lparam == WM_CONTEXTMENU) {
             POINT point{}; GetCursorPos(&point); SetForegroundWindow(hwnd);
             const UINT result=LumeWidgetMenu::ShowItems(hwnd,point,

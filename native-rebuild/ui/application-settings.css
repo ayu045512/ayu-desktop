@@ -242,3 +242,6 @@
 :root[data-ui-theme="light-blue"] .ayu-guide-group summary { color:#253247; }
 :root[data-ui-theme="light-blue"] .ayu-guide-content p { color:#536176; }
 @media(prefers-reduced-motion:reduce){.ayu-guide-group summary svg{transition:none}}
+
+.application-settings__update-panel { display:grid;gap:9px;width:100%;padding:12px;border-top:1px solid #ffffff12;text-align:center; }
+.application-settings__update-actions .application-settings__path-button { min-width:120px; }

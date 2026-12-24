@@ -1267,7 +1267,7 @@ void CheckReminderHistory() {
     window.Settle();
     IslandNotification first{"history:other", L"提醒", L"可排队"};
     first.shown = [&] { ++shown; };
-    IslandNotification update{"lume:update:1.1.7", L"发现新版本", L"Lume 1.1.7", [&] { ++opened; }, "update"};
+    IslandNotification update{"ayu:update:1.0.0.3", L"\u963f\u865e\u684c\u9762 \u6709\u65b0\u7248\u672c", L"\u7248\u672c 1.0.0.3 \u00b7 \u70b9\u51fb\u67e5\u770b\u66f4\u65b0", [&] { ++opened; }, "update","lume-update"};
     update.shown = [&] { ++shown; };
     update.requireImmediate = true;
     Check(window.ShowNotification(first) && shown == 1, "shown fires when the first capsule starts");
@@ -1280,6 +1280,7 @@ void CheckReminderHistory() {
     window.ClearNotifications();
     Check(window.ShowNotification(update) && shown == 3, "the available capsule accepts the update");
     window.Settle();
+    SaveFrame(window.Frame(), L"notification-ayu-update.png");
     Click(window.Handle(), 170, 30);
     Check(opened == 2, "clicking the update capsule invokes its About action");
     window.Stop();

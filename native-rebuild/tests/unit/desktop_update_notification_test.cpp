@@ -72,6 +72,7 @@ template<class Options> void Verify(const std::filesystem::path& root, bool inAp
             application_settings::EncodePreferences({"en", false, false})};
         auto transport = std::make_shared<Transport>();
         options.applicationSettings.testPorts = {settings, std::make_shared<Startup>(), transport, L"C:\\Lume\\LumeShell.exe"};
+        options.applicationSettings.testPorts.githubReleaseProtocol = false; // legacy injected metadata fixture; no real network
         auto ledger = std::make_shared<File>();
         options.updateNotification.statePath = (root / "never-write-production.json").u8string();
         options.updateNotification.testPorts.file = ledger;

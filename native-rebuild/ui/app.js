@@ -172,8 +172,11 @@ const applicationSettings = mountApplicationSettings(content, {
     view: state.view,
   }),
   onUpdateChange: (update, busy, updateReminders) => {
-    modal.syncUpdate(update, busy, false);
+    const about=document.querySelector('[data-settings-panel="about"]');
+    const foreground=about&&!about.hidden&&state.view==="applicationSettings";
+    modal.syncUpdate(update,busy,!!foreground&&['downloading','ready'].includes(update.status));
   },
+  onShowUpdateProgress: update => modal.showUpdate(update),
   onBack: () => dispatch({ type: "back" }),
   onLanguage: (language) => {
     setLanguage(language);
@@ -508,6 +511,13 @@ const unsubscribe = bridge.subscribe((message) => {
   }
   if (message.type === "notes-state") {
     receiveNotes(message);
+    return;
+  }
+  if (message.type === "app-update-notice") {
+    const current=applicationSettings.updateState();
+    if(message.kind==="available"&&current.version===message.updateVersion&&current.status==="ready")modal.showUpdate(current);
+    else if(message.kind==="available"&&current.version===message.updateVersion&&current.status==="downloading")modal.showUpdate(current);
+    else modal.showUpdateResult(message);
     return;
   }
   if (applicationSettings.handleMessage(message)) return;

@@ -30,6 +30,7 @@ jobs:
           python edition/package.py build-artifacts/ci-output --unsigned-test
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           ./edition/test_install_paths.ps1 -Installer build-artifacts/ci-output/Ayu-Desktop-1.0.0-x64-Setup.exe
+          ./edition/test_rollback.ps1 -Installer build-artifacts/ci-output/Ayu-Desktop-1.0.0-x64-Setup.exe
           python edition/verify_release.py build-artifacts/ci-output
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Retain manually requested unsigned test artifacts

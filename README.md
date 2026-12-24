@@ -62,3 +62,17 @@ Windows 10 / 11 的液态玻璃、磨砂玻璃和亚克力均直接透出桌面�
 
 软件按现状提供，无任何担保，详见许可证。使用第三方服务时须遵守其条款；本项目不提供绕过付费、下载或导出受保护内容的功能。
 
+## 更新与回退
+
+通用设置可控制自动更新；发现新版本后从本项目 GitHub Releases 自动下载，校验完整性，等待用户确认后打开正常安装器。关于页保留手动检查、下载、更新和回退。未签名安装包绝不静默执行，保留 Windows 安全提示；SHA256 只验证完整性，不替代数字签名。回退仅恢复最近一次成功更新的已校验程序文件，不覆盖 Data 或收纳文件。
+
+## Code signing policy
+
+**Application pending; current preview releases are unsigned.**
+
+Planned signing policy, subject to SignPath Foundation approval:
+
+- If accepted: Free code signing provided by [SignPath.io](https://signpath.io/), certificate by [SignPath Foundation](https://signpath.org/).
+- Committer, reviewer and signing approver: [ayu045512](https://github.com/ayu045512), the independent project maintainer. Every signing request will require explicit maintainer approval.
+- Only verified artifacts built from this public repository will be submitted. Third-party binaries will retain their original signatures and will not be submitted as our own.
+- [Privacy policy](PRIVACY.md). The project is independently maintained and derived from LumeDesktop; it is not affiliated with the upstream project.

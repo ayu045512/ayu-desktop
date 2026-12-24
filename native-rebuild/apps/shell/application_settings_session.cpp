@@ -106,6 +106,7 @@ struct ApplicationSettingsSession::Impl {
     std::shared_ptr<application_settings::IUpdateTransport> updates;
     std::shared_ptr<application_settings::IUpdateInstaller> installer;
     std::wstring installDirectory;
+    bool githubUpdates = true;
     std::optional<application_settings::ManifestResult> available;
     application_settings::PreparedUpdate prepared;
     application_settings::Cancellation cancellation;
@@ -152,6 +153,7 @@ struct ApplicationSettingsSession::Impl {
             : windows::CreateApplicationSettingsFile(std::move(options.preferencesPath));
         startup = options.testPorts.startup ? std::move(options.testPorts.startup)
             : windows::CreateApplicationStartupRegistration(options.verification, windows::SystemStartupTaskHooks());
+        githubUpdates = !options.testPorts.updates || options.testPorts.githubReleaseProtocol;
         updates = options.testPorts.updates ? std::move(options.testPorts.updates)
             : windows::CreateApplicationUpdateTransport(options.verification);
         installer = options.testPorts.installer ? std::move(options.testPorts.installer)
@@ -251,6 +253,10 @@ struct ApplicationSettingsSession::Impl {
         {
             std::lock_guard<std::mutex> lock(mutex);
             if (job.restore && restoreRequested) return true;
+            if (!job.restore && job.command.action == ApplicationSettingsAction::DownloadUpdate &&
+                snapshot.update.status != "available") return false;
+            if (!job.restore && job.command.action == ApplicationSettingsAction::InstallUpdate &&
+                snapshot.update.status != "ready") return false;
             if (active || pending || completed || snapshot.update.status == "installing") {
                 if (job.restore) return false;
                 if (job.command.action != ApplicationSettingsAction::CheckUpdate && snapshot.error.empty()) {
@@ -288,6 +294,27 @@ struct ApplicationSettingsSession::Impl {
         }
         condition.notify_one();
         return true;
+    }
+    void PublishUpdateProgress(){
+        std::lock_guard<std::mutex> lock(mutex);
+        progressSnapshot=service->State();
+        if(window)PostMessageW(window,CompletedMessage,0,0);
+    }
+    void Prepare(const application_settings::ManifestResult& release){
+        prepared={};
+        service->UpdateProgress({"downloading",release.update.version,0});
+        PublishUpdateProgress();
+        prepared=installer->Download(release,cancellation,[&](int percent){
+            if(cancellation.cancelled)return;
+            service->UpdateProgress({"downloading",release.update.version,std::clamp(percent,0,100)});
+            PublishUpdateProgress();
+        });
+        if(cancellation.cancelled){service->UpdateProgress({"error",release.update.version,0},"update-cancelled");return;}
+        if(!prepared.error.empty()||prepared.path.empty()){
+            service->UpdateProgress({"available",release.update.version,0},prepared.error.empty()?"update-cache":prepared.error);
+            return;
+        }
+        service->UpdateProgress({"ready",release.update.version,100});
     }
     Completion Execute(const Job& job) {
         Completion completedJob;
@@ -331,44 +358,50 @@ struct ApplicationSettingsSession::Impl {
         case ApplicationSettingsAction::InterfaceScale:
             service->SetInterfaceScale(job.command.scalePercent); break;
         case ApplicationSettingsAction::CheckUpdate: {
-            if (!service->BeginCheck()) break;
-            const auto response = updates->Fetch(cancellation);
-            if (cancellation.cancelled) service->CancelCheck();
-            else {
-                auto result = !response.error.empty()
-                    ? application_settings::ManifestResult{{"error", {}, 0}, response.error}
-                    : application_settings::EvaluateManifest(response.body);
+            const auto previous=service->State().update;
+            if(!service->BeginCheck())break;
+            const auto response=updates->Fetch(cancellation);
+            if(cancellation.cancelled)service->CancelCheck();
+            else{
+                auto result=!response.error.empty()?
+                    application_settings::ManifestResult{{"error",{},0},response.error}:
+                    githubUpdates?application_settings::EvaluateGitHubReleases(response.body):application_settings::EvaluateManifest(response.body);
                 service->FinishCheck(result);
-                available = result.update.status == "available" && result.error.empty()
-                    ? std::optional<application_settings::ManifestResult>(result) : std::nullopt;
-                prepared = {};
-                completedJob.update = UpdateCompletion{job.manual, std::move(result)};
+                const bool candidate=result.update.status=="available"&&result.error.empty();
+                const bool wasReady=available&&!prepared.path.empty()&&prepared.error.empty()&&previous.status=="ready";
+                const bool same=wasReady&&candidate&&available->update.version==result.update.version&&
+                    available->installer.sha256==result.installer.sha256&&available->installer.size==result.installer.size&&
+                    available->installer.url==result.installer.url;
+                if(same||(wasReady&&result.update.status=="error")){
+                    // A repeated check or temporary network problem must not
+                    // discard an already-verified installer.
+                    service->UpdateProgress({"ready",available->update.version,100},result.error);
+                }else{
+                    prepared={};
+                    available=candidate?std::optional<application_settings::ManifestResult>(result):std::nullopt;
+                    if(githubUpdates&&available&&service->State().preferences.updateReminders)Prepare(*available);
+                }
+                completedJob.update=UpdateCompletion{job.manual,std::move(result)};
             }
             break;
         }
-        case ApplicationSettingsAction::DownloadUpdate:
-        case ApplicationSettingsAction::InstallUpdate: {
-            if (!available) { service->UnsupportedUpdate(); break; }
-            const auto release = *available;
-            if (job.command.action == ApplicationSettingsAction::DownloadUpdate) {
-                service->UpdateProgress({"downloading", release.update.version, 0});
-                prepared = installer->Download(release, cancellation, [&](int percent) {
-                    if (cancellation.cancelled) return;
-                    service->UpdateProgress({"downloading", release.update.version, std::clamp(percent, 0, 100)});
-                    std::lock_guard<std::mutex> lock(mutex);
-                    progressSnapshot = service->State();
-                    if (window) PostMessageW(window, CompletedMessage, 0, 0);
-                });
-            }
-            if (cancellation.cancelled) { service->UpdateProgress({"error", release.update.version, 0}, "update-cancelled"); break; }
-            if (!prepared.error.empty() || prepared.path.empty()) {
-                service->UpdateProgress({"error", release.update.version, 0}, prepared.error.empty() ? "update-cache" : prepared.error); break;
-            }
-            service->UpdateProgress({"installing", release.update.version, 100});
-            const auto error = installer->Launch(prepared, release, installDirectory);
-            service->UpdateProgress({error.empty() ? "installing" : "ready", release.update.version, 100}, error);
+        case ApplicationSettingsAction::DownloadUpdate:{
+            if(!available){service->UnsupportedUpdate();break;}
+            Prepare(*available);
             break;
         }
+        case ApplicationSettingsAction::InstallUpdate:{
+            if(!available||service->State().update.status!="ready"||!prepared.error.empty()||prepared.path.empty()){
+                service->UnsupportedUpdate();break;
+            }
+            const auto release=*available;
+            const auto error=installer->Launch(prepared,release,installDirectory);
+            service->UpdateProgress({error.empty()?"installing":"ready",release.update.version,100},error);
+            if(!error.empty())break;
+            prepared={};
+            break;
+        }
+        case ApplicationSettingsAction::OpenRelease: case ApplicationSettingsAction::Rollback:
         case ApplicationSettingsAction::Snapshot: break;
         }
         completedJob.snapshot = service->State();
@@ -513,6 +546,8 @@ std::optional<std::wstring> ApplicationSettingsSession::HandlePage(const ui::App
         if (!next.directory.empty()) impl_->Enqueue({false,std::move(next)});
         return State();
     }
+    case ApplicationSettingsAction::OpenRelease:
+    case ApplicationSettingsAction::Rollback:
     case ApplicationSettingsAction::PreviewInterfaceScale:
     case ApplicationSettingsAction::BalancedMode:
         return {};
@@ -535,6 +570,10 @@ std::optional<std::wstring> ApplicationSettingsSession::HandlePage(const ui::App
 std::wstring ApplicationSettingsSession::State() const {
     std::lock_guard<std::mutex> lock(impl_->mutex);
     return application_settings::SerializeSnapshot(impl_->WithPaths(impl_->snapshot));
+}
+application_settings::UpdateState ApplicationSettingsSession::Update() const {
+    std::lock_guard<std::mutex> lock(impl_->mutex);
+    return impl_->snapshot.update;
 }
 application_settings::Preferences ApplicationSettingsSession::Preferences() const {
     std::lock_guard<std::mutex> lock(impl_->mutex);

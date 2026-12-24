@@ -34,6 +34,8 @@ std::optional<ApplicationSettingsPageCommand> ParseApplicationSettingsPageJson(s
         else if (action == "checkUpdate") command.action = ApplicationSettingsAction::CheckUpdate;
         else if (action == "downloadUpdate") command.action = ApplicationSettingsAction::DownloadUpdate;
         else if (action == "installUpdate") command.action = ApplicationSettingsAction::InstallUpdate;
+        else if (action == "openRelease") command.action = ApplicationSettingsAction::OpenRelease;
+        else if (action == "rollback") command.action = ApplicationSettingsAction::Rollback;
         else if (action == "chooseWallpaperDirectory") command.action = ApplicationSettingsAction::ChooseWallpaperDirectory;
         else if (action == "chooseDataDirectory") command.action = ApplicationSettingsAction::ChooseDataDirectory;
         else if (action == "language") { command.action = ApplicationSettingsAction::Language; hasValue = true; }

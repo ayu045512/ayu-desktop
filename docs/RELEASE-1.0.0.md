@@ -36,3 +36,13 @@
 
 本项目是 [HloongDev/Lumedesktop](https://github.com/HloongDev/Lumedesktop) 的独立修改版，采用 AGPL-3.0；第三方组件分别适用其许可。原作者版权声明与对应源码保留，详情见 [许可](../LICENSE)、[第三方许可](../THIRD-PARTY.md)。
 
+## Code signing policy
+
+**Application pending; current preview releases are unsigned.**
+
+Planned signing policy, subject to SignPath Foundation approval:
+
+- If accepted: Free code signing provided by [SignPath.io](https://signpath.io/), certificate by [SignPath Foundation](https://signpath.org/).
+- Committer, reviewer and signing approver: [ayu045512](https://github.com/ayu045512), the independent project maintainer. Every signing request will require explicit maintainer approval.
+- Only verified artifacts built from this public repository will be submitted. Third-party binaries will retain their original signatures and will not be submitted as our own.
+- [Privacy policy](https://github.com/ayu045512/ayu-desktop/blob/main/PRIVACY.md). The project is independently maintained and derived from LumeDesktop; it is not affiliated with the upstream project.

@@ -169,6 +169,7 @@ UpdateNotificationOptions UpdateOptions(const DesktopApplicationOptions& options
                                        std::function<bool(const update_notification::Notice&)> automatic,
                                        std::function<bool()> enabled) {
     auto notifications=options.updateNotification;notifications.verification=options.verification;
+    if(!options.verification) notifications.currentVersion=application_settings::CurrentRelease;
     // Only an explicitly injected update transport may drive a verification schedule.
     if(options.verification&&options.applicationSettings.testPorts.updates&&!notifications.testPorts.requestCheck)
         notifications.testPorts.requestCheck=std::move(check);
@@ -551,6 +552,9 @@ struct DesktopApplication::State {
                     SetGamePreferences(settings);
                 }
                 Post(message);
+                if(!exiting&&!this->options.verification&&!applicationSettings.HasWork()&&applicationSettings.Update().status=="installing"){
+                    Exit();return;
+                }
                 if(!exiting){dynamicIsland.SetEnglish(applicationSettings.Preferences().language=="en");lume::platform::windows::TodoSheetWindow::SetEnglish(applicationSettings.Preferences().language=="en");lume::platform::windows::ControlCenterWindow::SetEnglish(applicationSettings.Preferences().language=="en");updateNotifications.SetLanguage(applicationSettings.Preferences().language=="en");updateNotifications.Wake();Wake();}
             },
             [this](const application_settings::Preferences::PerformanceSettings& settings) {
@@ -571,8 +575,15 @@ struct DesktopApplication::State {
         musicFonts(MusicFontOptions(this->options,[this]{return SelectedFontFamilies();})),
         updateNotifications(instance,UpdateOptions(this->options,[this](bool manual){return RequestUpdate(manual);},
             [this](const update_notification::Notice& notice){return PresentUpdate(notice);},
-            [this](const update_notification::Notice& notice){return !exiting&&dynamicIsland.ShowUpdateNotice(notice.version);},
-            [this]{return !exiting&&applicationSettings.Preferences().updateReminders&&dynamicIsland.UpdateRemindersEnabled();}),
+            [this](const update_notification::Notice& notice){
+                if(exiting||window_layer::context.allDisplays||!window_layer::context.fullscreen.empty())return false;
+                if(dynamicIsland.UpdateRemindersEnabled()&&dynamicIsland.ShowUpdateNotice(notice.version))return true;
+                if(!diagnosticTray)return false;
+                const auto english=applicationSettings.Preferences().language=="en";
+                return diagnosticTray->ShowUpdateNotice(english?L"Ayu Desktop update available":L"\u963f\u865e\u684c\u9762\u6709\u65b0\u7248\u672c",
+                    english?L"Open Settings > About to view or install the update.":L"\u70b9\u51fb\u6253\u5f00\u5173\u4e8e\u9875\u9762\uff0c\u67e5\u770b\u6216\u5b89\u88c5\u66f4\u65b0\u3002");
+            },
+            [this]{return !exiting&&applicationSettings.Preferences().updateReminders&&!window_layer::context.allDisplays&&window_layer::context.fullscreen.empty();}),
             [this](bool manual){return RequestUpdate(manual);},[this]{Wake();}),
         reminders(instance,files,todos->BaseDirectory().empty()?std::string{}:todos->BaseDirectory()+"/local/reminder-ledger.json",
             LocalReminderPorts{[this]{return todos->Read();},&todos->Time(),WindowsLocalTime::NowMillis,
@@ -661,11 +672,21 @@ struct DesktopApplication::State {
                 if(*diagnosticsAction==diagnostics::Action::Clear)diagnosticOperations.Clear();
                 PostDiagnosticsState();
             } else if(const auto command=ui::ParseApplicationSettingsPageJson(message)) {
-                // This fork has its own installer. Never launch an upstream replacement.
-                if(command->action==ui::ApplicationSettingsAction::CheckUpdate||
-                   command->action==ui::ApplicationSettingsAction::DownloadUpdate||
-                   command->action==ui::ApplicationSettingsAction::InstallUpdate||
-                   command->action==ui::ApplicationSettingsAction::ChooseWallpaperDirectory) return;
+                // The fixed Releases page is a manual fallback; in-app updates use the verified download port.
+                if(command->action==ui::ApplicationSettingsAction::OpenRelease) {
+                    if(!this->options.verification) ShellExecuteW(window.Handle(),L"open",L"https://github.com/ayu045512/ayu-desktop/releases",nullptr,nullptr,SW_SHOWNORMAL);
+                    return;
+                }
+                if(command->action==ui::ApplicationSettingsAction::ChooseWallpaperDirectory) return;
+                if(command->action==ui::ApplicationSettingsAction::InstallUpdate) {
+                    // The ready button is the explicit confirmation. An untrusted page cannot launch
+                    // anything until an independently verified artifact is in the ready state.
+                    if(this->options.verification||applicationSettings.Update().status!="ready")return;
+                }
+                if(command->action==ui::ApplicationSettingsAction::Rollback) {
+                    if(!this->options.verification) RequestRollback();
+                    return;
+                }
                 if(command->action==ui::ApplicationSettingsAction::PreviewInterfaceScale) {
                     window.SetInterfaceScale(command->scalePercent);
                     return;
@@ -971,6 +992,31 @@ struct DesktopApplication::State {
             result.push_back(value.fontFamily);
         }
         return result;
+    }
+    void RequestRollback(){
+        const auto english=applicationSettings.Preferences().language=="en";
+        wchar_t path[32768]{};
+        const auto length=GetModuleFileNameW(nullptr,path,32768);
+        if(!length||length>=32768)return;
+        const auto dir=std::filesystem::path(path).parent_path();
+        const auto helper=dir/L"Uninstall.exe";
+        std::error_code error;
+        if(!std::filesystem::is_regular_file(helper,error)||error) {
+            MessageBoxW(window.Handle(),english?L"No installed rollback helper.":L"\u672a\u627e\u5230\u5b89\u88c5\u56de\u9000\u52a9\u624b\u3002",L"Ayu Desktop",MB_OK|MB_ICONWARNING);return;
+        }
+        bool available=false;
+        for(std::filesystem::directory_iterator i(dir,error),end;!error&&i!=end;i.increment(error)){
+            if(i->path().filename().wstring().rfind(L"AyuBackup-",0)==0 &&
+                std::filesystem::is_regular_file(i->path()/L".ayu-rollback-v2",error)&&!error){available=true;break;}
+            error.clear();
+        }
+        if(!available) {
+            MessageBoxW(window.Handle(),english?L"No verified local previous-version backup.":L"\u6ca1\u6709\u53ef\u7528\u7684\u4e0a\u4e00\u7248\u672c\u5907\u4efd\u3002\u9996\u6b21\u5b89\u88c5\u540e\u9700\u8981\u5b8c\u6210\u4e00\u6b21\u66f4\u65b0\u3002",L"Ayu Desktop",MB_OK|MB_ICONINFORMATION);return;
+        }
+        if(MessageBoxW(window.Handle(),english?L"Restore the previous program files? Ayu Desktop will close. Personal data will be kept.":L"\u56de\u9000\u5230\u4e0a\u4e00\u7248\u672c\uff1f\u963f\u865e\u684c\u9762\u5c06\u5b8c\u5168\u9000\u51fa\uff0c\u4e2a\u4eba\u6570\u636e\u4f1a\u4fdd\u7559\u3002",L"Ayu Desktop",MB_OKCANCEL|MB_ICONWARNING|MB_DEFBUTTON2)!=IDOK)return;
+        const auto result=ShellExecuteW(window.Handle(),L"open",helper.c_str(),L"--rollback",dir.c_str(),SW_SHOWNORMAL);
+        if(reinterpret_cast<INT_PTR>(result)>32)Exit();
+        else MessageBoxW(window.Handle(),english?L"Could not start rollback.":L"\u65e0\u6cd5\u542f\u52a8\u56de\u9000\uff0c\u672a\u4fee\u6539\u5b89\u88c5\u3002",L"Ayu Desktop",MB_OK|MB_ICONERROR);
     }
     bool RequestUpdate(bool manual){
         if(exiting||!applicationSettings.RequestUpdateCheck(manual))return false;
@@ -1390,6 +1436,7 @@ struct DesktopApplication::State {
         // The self-check notice (and the hidden legacy diagnostics notice).
         case TrayAction::OpenDiagnostics:openDiagnosticsOnNext=true;Open(ManagerPage::ApplicationSettings);break;
         case TrayAction::ExportDiagnostics:CreateReport({});break;
+        case TrayAction::OpenUpdates:Open(ManagerPage::About);break;
         case TrayAction::Open:Open(ManagerPage::Home);break;}
     }
     void Dispatch(ui::PageCommand command,bool permissionChecked=false,HWND source=nullptr){
@@ -1485,7 +1532,8 @@ struct DesktopApplication::State {
             almanac.State(),todayTodo.State(),weather.State(),organizer.State(),dock.State(),desktopIcons.State(),
             taskbar.State(),minimize.State(),wallpaper.State(),applicationSettings.State()})
             RecordDiagnosticMessage(Utf8(snapshot));
-        updateNotifications.SetLanguage(applicationSettings.Preferences().language=="en");// Separate distribution, no upstream installer prompts.
+        updateNotifications.SetLanguage(applicationSettings.Preferences().language=="en");
+        if(options.verification&&options.applicationSettings.testPorts.updates) updateNotifications.Start();
         reminders.UpdateAppearance(Appearance());remindersStarted=true;reminders.Start();
         // Restack desktop widgets when Explorer replaces the desktop host after
         // they were shown (late desktop at boot, wallpaper WorkerW, Explorer restart).
@@ -1494,6 +1542,7 @@ struct DesktopApplication::State {
             {},
             diagnostics::FeatureEnabled?std::function<void()>([this]{ObserveNativeEffects();}):std::function<void()>{});
         diagnosticTray=trayAvailable?&tray:nullptr;
+        if(!options.verification) updateNotifications.Start();
         // The tray window lives on this UI thread: it answers the hang probe.
         if(trayAvailable&&!options.verification)lume::platform::windows::diag::StartHangWatch(tray.Window());
         if(trayAvailable&&!options.verification)StartDiagnosticJob(DiagnosticJob::StartupCheck,{});

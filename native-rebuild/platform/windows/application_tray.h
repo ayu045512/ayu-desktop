@@ -6,7 +6,7 @@
 #include <optional>
 #include <string>
 namespace lume::platform::windows {
-enum class TrayAction { Open, OpenDiagnostics, ExportDiagnostics, Exit };
+enum class TrayAction { Open, OpenDiagnostics, ExportDiagnostics, OpenUpdates, Exit };
 std::optional<TrayAction> MapTrayCommand(UINT command);
 // Synthetic tray events for another program must never open Ayu.
 inline bool TrayIconHit(const RECT& icon,POINT point){
@@ -28,10 +28,12 @@ public:
     bool ShowDiagnosticNotice(bool english);
     // A warning balloon; clicking it opens Settings > Report a problem.
     bool ShowNotice(const std::wstring& title, const std::wstring& text);
+    bool ShowUpdateNotice(const std::wstring& title, const std::wstring& text);
     HWND Window() const { return window_; }
     ~ApplicationTray();
 private:
     HWND window_ = nullptr;
+    TrayAction balloonAction_ = TrayAction::OpenDiagnostics;
     std::function<void(TrayAction)> handler_;
     std::function<void(const std::wstring&)> loginCallback_;
     std::function<void()> heartbeat_;

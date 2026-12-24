@@ -16,6 +16,9 @@ const defaultPerformanceSettings={fullscreenBehavior:'pause',focusBehavior:'igno
   displayPausePolicy:'per-display',algorithm:'grid'};
 const text={
   'zh-CN':{
+    viewUpdateProgress:'查看下载进度',autoUpdateLabel:'自动更新',autoUpdateDescription:'发现新版本后自动下载并校验，安装前需要你确认。',
+    openRelease:'打开官方下载',updateDownloadDescription:'软件内下载并校验 SHA256，更新需要确认。自动更新失败时，请手动前往 GitHub 下载更新。',
+    rollback:'回退到上一版本',rollbackDescription:'确认后恢复最近的本地程序备份，保留个人数据。', 
     settings:'设置',categories:'设置分类',back:'返回',general:'通用',performance:'性能设置',user:'用户设置',autostart:'开机启动',updateReminders:'更新提醒',diagnostics:'诊断与维护',support:'问题反馈',guide:'使用说明',about:'关于',agreement:'用户协议',
     supportDescription:'遇到组件不显示、材质失效、任务栏异常或程序崩溃时，可以生成最小诊断报告排查问题。',
     supportPrivacy:'默认报告仅包含系统、显卡和组件健康等必要信息，不导出原始日志、设置文件或内存转储。详细报告需单独确认，可能包含本机路径或个人内容。报告保存在本机，不会自动上传；分享前务必检查，切勿公开上传详细报告。',
@@ -46,9 +49,9 @@ const text={
     wallpaperFolder:'壁纸下载目录',wallpaperFolderDescription:'下次启动 阿虞桌面 后，新下载的壁纸会保存到这里，已有壁纸不会移动。',
     changeFolder:'更改…',
     autostartDescription:'登录 Windows 后自动启动阿虞桌面。',version:'版本',checkUpdate:'检查更新',
-    downloadUpdate:'下载并安装',installUpdate:'立即安装',loading:'正在读取设置...',saving:'正在保存...',
+    downloadUpdate:'下载更新',installUpdate:'立即更新',loading:'正在读取设置...',saving:'正在保存...',
     checking:'正在检查更新...',current:'已是最新版本',available:'发现兼容的新版本',incompatible:'此更新与当前版本不兼容，不能直接安装。',
-    downloading:'正在下载更新',ready:'更新已下载，可以安装',installing:'正在启动安装程序...',error:'检查或更新失败，请重试。',
+    downloading:'正在下载更新',ready:'更新已下载，可以安装',installing:'正在启动安装程序...',error:'自动更新失败，请手动前往 GitHub 下载更新。',
     save:'保存失败，已恢复此前设置，请重试。',network:'网络连接失败，请稍后重试。',startupError:'开机启动设置保存失败，请重试。',
     unavailable:'宿主未连接，设置未保存。',unsupported:'此操作暂不可用。',failure:'操作失败，请重试。',
     readError:'设置读取失败，请重试。',balancedError:'壁纸播放策略应用失败，请重试。',balancedRollback:'壁纸播放策略恢复失败，请重试。',
@@ -70,6 +73,9 @@ const text={
     diagnosticClearConfirm:'确定清除问题记录和运行事件吗？',
   },
   en:{
+    viewUpdateProgress:'View download progress',autoUpdateLabel:'Automatic updates',autoUpdateDescription:'Automatically download and verify new versions; asks before installing.',
+    openRelease:'Open official downloads',updateDownloadDescription:'In-app downloads are SHA256 verified and require confirmation. If automatic updating fails, download the update manually from GitHub.',
+    rollback:'Roll back to previous version',rollbackDescription:'Restore the latest local program backup after confirmation; keep personal data.', 
     settings:'Settings',categories:'Settings categories',back:'Back',general:'General',performance:'Performance',user:'User settings',autostart:'Startup',updateReminders:'Update reminders',diagnostics:'Diagnostics & maintenance',support:'Report a problem',guide:'User guide',about:'About',agreement:'User agreement',
     supportDescription:'If a component does not show, materials stop working, the taskbar misbehaves or Ayu Desktop crashes, create a minimal report to help diagnose the problem.',
     supportPrivacy:'The default report contains essential system, GPU and component health information, without raw logs, preference files or memory dumps. A detailed report requires separate confirmation and may contain local paths or personal information. Saved locally, never uploaded automatically. Inspect before sharing; never publish a detailed diagnostic package.',
@@ -100,10 +106,10 @@ const text={
     wallpaperFolder:'Wallpaper folder',wallpaperFolderDescription:'After you restart Ayu Desktop, new wallpapers will download here. Existing wallpapers will stay where they are.',
     changeFolder:'Change…',
     autostartDescription:'Start Ayu Desktop automatically when you sign in to Windows.',version:'Version',checkUpdate:'Check for updates',
-    downloadUpdate:'Download and install',installUpdate:'Install now',loading:'Loading settings...',saving:'Saving...',
+    downloadUpdate:'Download update',installUpdate:'Update now',loading:'Loading settings...',saving:'Saving...',
     checking:'Checking for updates...',current:'You are up to date',available:'A compatible update is available',
     incompatible:'This update is incompatible and cannot be installed directly.',downloading:'Downloading update',
-    ready:'Update downloaded and ready to install',installing:'Starting the installer...',error:'The update failed. Please try again.',
+    ready:'Update downloaded and ready to install',installing:'Starting the installer...',error:'Automatic update failed. Please download the update manually from GitHub.',
     save:'Could not save. Your previous settings have been restored.',network:'Network connection failed. Please try again.',
     startupError:'Could not save the startup setting. Please try again.',unavailable:'The host is disconnected. Settings were not saved.',
     unsupported:'This operation is currently unavailable.',failure:'The operation failed. Please try again.',
@@ -171,7 +177,7 @@ const sectionIcon={
  * 主线程应加载 application-settings.css，并将 onLanguage 连接 titlebar.setLanguage。
  * DOM：button[data-settings-section]、[data-settings-panel] 使用 general/performance/user/diagnostics/support/about。
  */
-export function mountApplicationSettings(host,{bridge,onBack=()=>{},onLanguage=()=>{},onAccountBusyChange=()=>{},onUpdateChange=()=>{},
+export function mountApplicationSettings(host,{bridge,onBack=()=>{},onLanguage=()=>{},onAccountBusyChange=()=>{},onUpdateChange=()=>{},onShowUpdateProgress=()=>{},
   diagnostics=null,getDiagnosticsContext=()=>({})}={}) {
   const doc=host.ownerDocument,root=doc.createElement('div');
   root.className='application-settings';root.dataset.applicationSettings='';
@@ -184,6 +190,8 @@ export function mountApplicationSettings(host,{bridge,onBack=()=>{},onLanguage=(
     <select data-setting="language"><option value="zh-CN">简体中文</option><option value="zh-TW">繁體中文</option><option value="en">English</option></select></label>
     <div class="application-settings__field"><label class="application-settings__switch-row"><span class="application-settings__label" data-settings-text="autostartLabel"></span>
     <input type="checkbox" role="switch" data-setting="autostart"></label></div>
+    <div class="application-settings__field"><label class="application-settings__switch-row"><span class="application-settings__label" data-settings-text="autoUpdateLabel"></span>
+    <input type="checkbox" role="switch" data-setting="updateReminders"></label><p class="application-settings__description" data-settings-text="autoUpdateDescription"></p></div>
     <div class="application-settings__field" data-interface-scale-control>
     <div class="application-settings__label" data-settings-text="interfaceScale"></div>
     ${settingsRange('application-interface-scale','缩放比例',75,50,75,'%',true,'app-settings','interfaceScale')}</div>
@@ -229,7 +237,22 @@ export function mountApplicationSettings(host,{bridge,onBack=()=>{},onLanguage=(
     <div class="application-settings__panel application-settings__about" data-settings-panel="about" hidden>
     <div class="application-settings__brand"><div class="application-settings__logo">${LUME_LOGO}</div><div class="application-settings__brand-name">阿虞桌面</div>
     <div class="application-settings__version"><span data-settings-text="version"></span> 1.0.0</div>
-    <p class="application-settings__description">阿虞桌面 · 独立定制版<br>基于开源项目 LumeDesktop · AGPL-3.0<br>本版本通过独立安装包更新。</p></div>
+    <p class="application-settings__description">阿虞桌面 · 独立定制版<br>基于开源项目 LumeDesktop · AGPL-3.0<br>本版本通过独立安装包更新。</p>
+    <div class="application-settings__update-panel">
+      <div class="application-settings__update-actions">
+      <button type="button" class="application-settings__path-button" data-settings-action="checkUpdate" data-settings-text="checkUpdate"></button>
+      <button type="button" class="application-settings__path-button" data-settings-action="openRelease" data-settings-text="openRelease"></button>
+      <button type="button" class="application-settings__path-button" data-settings-action="rollback" data-settings-text="rollback"></button></div>
+      <p data-update-status role="status" class="application-settings__description"></p>
+      <div class="application-settings__update-actions">
+      <button type="button" class="application-settings__path-button" data-settings-action="downloadUpdate" data-settings-text="downloadUpdate" hidden></button>
+      <button type="button" class="application-settings__path-button" data-settings-action="installUpdate" data-settings-text="installUpdate" hidden></button>
+      <button type="button" class="application-settings__path-button" data-view-update-progress data-settings-text="viewUpdateProgress" hidden></button>
+      </div>
+      <p class="application-settings__description" data-settings-text="updateDownloadDescription"></p>
+      <p class="application-settings__description" data-settings-text="rollbackDescription"></p>
+    </div>
+    </div>
     <div class="application-settings__copyright">Copyright 2026 LumeDesktop · <button type="button" class="application-settings__legal" data-settings-legal data-settings-text="agreement"></button></div><div class="application-settings__legal-text" data-settings-legal-text hidden></div></div></div>
     <p class="application-settings__message" data-settings-message role="status" aria-live="polite"></p></section>`;
   host.replaceChildren(root);
@@ -284,7 +307,7 @@ export function mountApplicationSettings(host,{bridge,onBack=()=>{},onLanguage=(
     folderError.hidden=!state.dataDirectoryError;
     folderError.textContent=state.dataDirectoryError ? (t[state.dataDirectoryError] || t.failure) : '';
     syncSettingsControlBusy($('[data-settings-action="chooseDataDirectory"]'),busy);
-    for(const key of ['language','autostart']) {
+    for(const key of ['language','autostart','updateReminders']) {
       const control=root.querySelector('[data-setting="'+key+'"]');
       if(key==='language')control.value=effective(key);
       else {control.checked=effective(key);control.setAttribute('aria-checked',String(effective(key)));}
@@ -299,6 +322,14 @@ export function mountApplicationSettings(host,{bridge,onBack=()=>{},onLanguage=(
       syncSettingsControlBusy(control,busy);
     });
     const u=state.update,updateBusy=busy || ['checking','downloading','installing'].includes(u.status);
+    const updateStatus=$('[data-update-status]');
+    updateStatus.textContent=(u.status==='idle'?'':t[u.status]||'')+(u.version&&u.status==='available'?' ('+u.version+')':'');
+    $('[data-view-update-progress]').hidden=u.status!=='downloading';
+    const download=$('[data-settings-action="downloadUpdate"]'),install=$('[data-settings-action="installUpdate"]');
+    download.hidden=u.status!=='available';install.hidden=u.status!=='ready';
+    syncSettingsControlBusy(download,updateBusy);syncSettingsControlBusy(install,updateBusy);
+    syncSettingsControlBusy($('[data-settings-action="checkUpdate"]'),updateBusy);
+    syncSettingsControlBusy($('[data-settings-action="rollback"]'),busy);
     const error=localError || state.error,message=$('[data-settings-message]');
     const code=error.toLowerCase().replaceAll('_','-');
     const errorKey=errorKeys[code] || 'failure';
@@ -395,7 +426,7 @@ export function mountApplicationSettings(host,{bridge,onBack=()=>{},onLanguage=(
     if(disposed) return false;
     const snapshot=action==='snapshot';
     // 选择目录由用户直接取消或确认，不进入“保存中”，否则取消后界面会卡在保存态。
-    const picking=action==='chooseWallpaperDirectory' || action==='chooseDataDirectory';
+    const picking=['chooseWallpaperDirectory','chooseDataDirectory','openRelease','rollback'].includes(action);
     if(!snapshot && (state.revision<0 || state.busy || pending)) return false;
     if(action==='downloadUpdate' && state.update.status!=='available')return false;
     if(action==='installUpdate' && state.update.status!=='ready')return false;
@@ -461,6 +492,7 @@ export function mountApplicationSettings(host,{bridge,onBack=()=>{},onLanguage=(
       return;
     }
     if(button.dataset.settingsSection) {render(button.dataset.settingsSection);return;}
+    if(button.hasAttribute('data-view-update-progress')){onShowUpdateProgress({...state.update});return;}
     if(button.dataset.settingsAction && !button.disabled && button.getAttribute('aria-disabled')!=='true')
       request(button.dataset.settingsAction);
     if(button.dataset.supportAction) {
@@ -571,6 +603,8 @@ export function mountApplicationSettings(host,{bridge,onBack=()=>{},onLanguage=(
   return {
     render,handleMessage,hide,requestSnapshot,
     downloadUpdate:()=>request('downloadUpdate'),
+    openRelease:()=>request('openRelease'),
+    updateState:()=>({...state.update}),
     installUpdate:()=>request('installUpdate'),
     show(nextSection='general') {
       if(disposed)return null;

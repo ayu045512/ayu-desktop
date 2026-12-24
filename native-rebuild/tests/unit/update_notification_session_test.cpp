@@ -134,7 +134,7 @@ void BusyAndManual() {
     Check(session.RequestManual() && f.requests.empty(), "manual request waits without taking another service's busy state");
     f.busy = false; session.Wake(); Pump();
     Check(f.requests == std::vector<bool>{true}, "queued manual check takes priority");
-    session.OnCheckCompleted(true, {{"current", "1.0.1", 0}, {}});
+    session.OnCheckCompleted(true, {{"current", CurrentVersion, 0}, {}});
     Check(f.notices.size() == 1 && f.notices.back().version.empty() && f.notices.back().manual &&
           f.notices.back().detail.find(L"No newer version") != std::wstring::npos,
           "manual current uses generic check title and truthful current detail");
@@ -237,7 +237,7 @@ void FreshManualAndNextDay() {
     f.failShow = false;
     Check(session.RequestManual() && f.requests == std::vector<bool>({false, true}) && f.notices.empty(),
         "new manual intent fetches again without replaying a silent automatic result");
-    session.OnCheckCompleted(true, {{"current", "1.0.1", 0}, {}});
+    session.OnCheckCompleted(true, {{"current", CurrentVersion, 0}, {}});
     Check(f.notices.size() == 1 && f.notices.back().version.empty(), "fresh current response replaces stale newer metadata");
     f.Tomorrow(); f.failShow = true; session.Tick(); session.OnCheckCompleted(false, Newer());
     f.now.localDay = 20261002; f.now.utcMillis += 86400000; f.failShow = false; session.Tick();

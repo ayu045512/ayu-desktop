@@ -55,3 +55,9 @@ if ($LASTEXITCODE -ne 0) { throw 'Signing or packaging failed' }
 ## 免费开源签名方案
 
 维护者选择优先申请 SignPath Foundation，具体准备、申请条件和托管签名接入计划见 [SIGNPATH.md](docs/SIGNPATH.md)。未获批前本地签名脚本与 CI 测试不代表已取得基金会证书，也不会自动公开发行。
+
+## 预发行更新版本识别
+
+软件显示版本保持 1.0.0。预发行标签使用 v1.0.0-preview.N（单调增加），本版 CurrentRelease 为 1.0.0.2，对应 v1.0.0-preview.2。正式标签 v1.0.0 排在同版本预发行之后；每次发行前更改对应内部构建标识，勿移动已发布标签。CI 运行 edition/test_rollback.ps1 验证回退。
+
+每次 Release 上传完成后核对 GitHub API 的 digest: sha256 字段与本地 SHA256 一致。更新器仅信任本仓库的版本化安装器 URL 和允许的 HTTPS CDN 跳转，不使用账号凭据，不静默安装。

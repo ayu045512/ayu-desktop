@@ -14,7 +14,9 @@ namespace lume::application_settings {
 inline constexpr char CurrentVersion[] = "1.0.0";
 inline constexpr char NativeRuntime[] = "native-win32";
 inline constexpr char NativeChannel[] = "native-verification";
-inline constexpr char ManifestUrl[] = "https://lumedesktop.com/updates.json";
+// Product version stays 1.0.0; the fourth component identifies the release build.
+inline constexpr char CurrentRelease[] = "1.0.0.2";
+inline constexpr char ManifestUrl[] = "https://api.github.com/repos/ayu045512/ayu-desktop/releases?per_page=10";
 
 struct Preferences {
     std::string language = "zh-CN";
@@ -49,7 +51,7 @@ struct Preferences {
     int interfaceScale = 75;
     std::vector<std::string> gamePrograms;
     std::string uiTheme = "dark-violet";
-    bool updateReminders = false;
+    bool updateReminders = true;
     PerformanceSettings performanceSettings;
 };
 inline bool IsValidPerformanceSettings(const Preferences::PerformanceSettings& settings) noexcept {
@@ -137,7 +139,10 @@ DecodedPreferences DecodePreferences(std::string_view bytes) noexcept;
 std::string EncodePreferences(const Preferences& preferences);
 std::optional<int> CompareVersions(std::string_view left, std::string_view right) noexcept;
 ManifestResult EvaluateManifest(std::string_view body, std::string_view current = CurrentVersion) noexcept;
+ManifestResult EvaluateGitHubReleases(std::string_view body, std::string_view current = CurrentRelease) noexcept;
 bool IsOfficialUpdateUrl(std::string_view value) noexcept;
+bool IsAyuReleaseAssetUrl(std::string_view value) noexcept;
+bool IsAyuReleaseRedirectUrl(std::string_view value) noexcept;
 std::optional<std::wstring> StartupCommand(std::wstring_view executable) noexcept;
 StartupEntry EnabledStartupEntry(std::wstring_view command);
 bool SameStartupEntry(const StartupEntry& left, const StartupEntry& right) noexcept;

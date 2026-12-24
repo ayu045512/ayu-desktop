@@ -23,12 +23,28 @@ let settings={version:1,type:"app-settings-state",revision:1,language:"zh-CN",
  uiTheme:"dark-violet",performanceSettings:{fullscreenBehavior:"pause",focusBehavior:"ignore",
  batteryBehavior:"ignore",powerSaverBehavior:"ignore",remoteDesktopBehavior:"pause",
  restartAfterLockScreen:false,displayPausePolicy:"per-display",algorithm:"grid"},
- autostart:false,busy:false,error:"",update:{status:"idle",version:"",progress:0}};
+ autostart:false,updateReminders:true,busy:false,error:"",update:{status:"idle",version:"",progress:0}};
+const updateCommands=[];
 const receive=data=>api.dispatchEvent(new MessageEvent("message",{data}));
 api.postMessage=command=>{
  if(command==="v1|ready"||(command?.scope==="app-settings"&&command.action==="snapshot")) {
    queueMicrotask(()=>receive(settings));
    if(command==="v1|ready")result.push("ready");
+ }else if(command?.scope==="app-settings"){
+   updateCommands.push(command);
+   if(command.action==="updateReminders"){
+     settings={...settings,revision:settings.revision+1,updateReminders:command.value};
+     queueMicrotask(()=>receive(settings));
+   }else if(command.action==="checkUpdate"){
+     settings={...settings,revision:settings.revision+1,update:{status:"available",version:"1.0.0.3",progress:0}};
+     queueMicrotask(()=>receive(settings));
+   }else if(command.action==="downloadUpdate"){
+     settings={...settings,revision:settings.revision+1,busy:true,update:{status:"downloading",version:"1.0.0.3",progress:53}};
+     queueMicrotask(()=>receive(settings));
+   }else if(command.action==="installUpdate"){
+     settings={...settings,revision:settings.revision+1,busy:false,update:{status:"installing",version:"1.0.0.3",progress:100}};
+     queueMicrotask(()=>receive(settings));
+   }
  }
 };
 const q=selector=>document.querySelector(selector);
@@ -43,6 +59,54 @@ window.addEventListener("load",async()=>{
   check(q('[data-titlebar-settings]'),"home button");
   q('[data-titlebar-settings]').click();
   await tick(150);
+  check(q('[data-setting=updateReminders]').checked,"auto check switch enabled");
+  q('[data-setting=updateReminders]').click();
+  await tick(70);
+  check(!q('[data-setting=updateReminders]').checked&&updateCommands.some(c=>c.action==="updateReminders"&&c.value===false),"automatic checks can be disabled");
+  q('[data-settings-section=about]').click();
+  await tick(70);
+  q('[data-settings-action=checkUpdate]').click();
+  await tick(70);
+  check(updateCommands.some(c=>c.action==="checkUpdate")&&q('[data-update-status]').textContent.includes("1.0.0.3"),"manual update checks and result");
+  q('[data-settings-action=openRelease]').click();
+  q('[data-settings-action=rollback]').click();
+  check(updateCommands.some(c=>c.action==="openRelease")&&updateCommands.some(c=>c.action==="rollback"),"official fallback and rollback commands");
+  document.hasFocus=()=>true;
+  q('[data-settings-action=downloadUpdate]').click();
+  await tick(120);
+  check(updateCommands.some(c=>c.action==="downloadUpdate"),"manual in-app download command");
+  check(q('.lume-modal').open&&q('[data-lume-modal-progress]').value===53&&!q('[data-lume-modal-progress]').hidden,"download progress shown in small dialog");
+  check(!q('[data-update-progress]')&&!q('[data-update-status]').textContent.includes("53%"),"no duplicate progress in About");
+  check(!updateCommands.some(c=>c.action==="installUpdate"),"downloading never triggers install");
+  q('[data-lume-modal-secondary]').click();
+  await tick(40);
+  check(!q('.lume-modal').open&&!q('[data-view-update-progress]').hidden,"continue download in background");
+  q('[data-view-update-progress]').click();
+  await tick(40);
+  check(q('.lume-modal').open&&q('[data-lume-modal-progress]').value===53,"reopen live download progress");
+  settings={...settings,revision:settings.revision+1,busy:false,update:{status:"ready",version:"1.0.0.3",progress:100}};
+  receive(settings);
+  await tick(80);
+  check(q('.lume-modal').open&&q('[data-lume-modal-progress]').hidden&&!q('[data-lume-modal-primary]').disabled,"verified ready prompts for explicit install");
+  q('[data-lume-modal-secondary]').click();
+  check(!updateCommands.some(c=>c.action==="installUpdate"),"later does not run installer");
+  q('[data-settings-action=installUpdate]').click();
+  await tick(80);
+  check(updateCommands.filter(c=>c.action==="installUpdate").length===1,"explicit update command only once");
+  if(q('.lume-modal').open)q('[data-lume-modal-close]').click();
+  settings={...settings,revision:settings.revision+1,busy:true,update:{status:"downloading",version:"1.0.0.3",progress:20}};
+  receive(settings);
+  await tick(80);
+  settings={...settings,revision:settings.revision+1,busy:false,error:"update-timeout",update:{status:"error",version:"1.0.0.3",progress:0}};
+  receive(settings);
+  await tick(80);
+  check(q('.lume-modal').open&&q('[data-lume-modal-body]').textContent.includes("GitHub"),"update failure dialog explains manual GitHub fallback");
+  q('[data-lume-modal-primary]').click();
+  check(q('[data-update-status]').textContent.includes("GitHub")&&!q('[data-settings-action=openRelease]').disabled,"About failure explains manual GitHub fallback");
+  settings={...settings,error:""};
+  settings={...settings,revision:settings.revision+1,busy:false,update:{status:"idle",version:"",progress:0}};
+  receive(settings);
+  await tick(70);
   check(q('[data-settings-section=guide]'),"guide entry");
   q('[data-settings-section=guide]').click();
   await tick(150);
@@ -60,7 +124,7 @@ window.addEventListener("load",async()=>{
   q('[data-support-action=open-help]').click();
   await tick(100);
   check(!active().hidden,"support returns to guide");
-  settings={...settings,revision:2,language:"en"};
+  settings={...settings,revision:settings.revision+1,language:"en"};
   receive(settings);
   await tick(100);
   check(active().dataset.guideLanguage==="en"&&guide().includes("Smart switching, Windows native mode and Large Dock mode")&&!guide().includes("Compact Dock"),"English guide updates");

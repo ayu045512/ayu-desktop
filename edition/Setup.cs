@@ -349,7 +349,141 @@ static class Edition {
 
     }
 
+    // A journal describes only the product files touched by this update.
+    // User Data, external folders, edited files, and links are never restored.
+    const string RollbackJournal=".ayu-rollback-v2";
+    sealed class RollbackFile {
+        public string Name, OldHash, NewHash;
+        public RollbackFile(string name,string oldHash,string newHash){Name=name;OldHash=oldHash;NewHash=newHash;}
+    }
+    static bool Digest(string value){
+        return value=="-"||(value.Length==64&&value.All(c=>(c>='0'&&c<='9')||(c>='a'&&c<='f')));
+    }
+    static bool ProductRelative(string name){
+        if(String.IsNullOrEmpty(name)||name.Length>1024||name.IndexOfAny(new[]{':','\\','\t','\r','\n'})>=0)return false;
+        var parts=name.Split('/');
+        return !Same(parts[0],"Data")&&!parts[0].StartsWith("AyuBackup-",StringComparison.OrdinalIgnoreCase)&&
+            !parts[0].StartsWith("Stage-",StringComparison.OrdinalIgnoreCase)&&parts.All(p=>p.Length>0&&p!="."&&p!=".."&&!p.EndsWith(".")&&!p.EndsWith(" ")&&p.IndexOfAny(Path.GetInvalidFileNameChars())<0);
+    }
+    static bool OrdinaryFile(string file){
+        return File.Exists(file)&&(File.GetAttributes(file)&(FileAttributes.ReparsePoint|FileAttributes.Directory))==0;
+    }
+    static string LatestRollback(string dir){
+        return Directory.GetDirectories(dir,"AyuBackup-*",SearchOption.TopDirectoryOnly)
+            .Where(p=>System.Text.RegularExpressions.Regex.IsMatch(Path.GetFileName(p),@"\AAyuBackup-[0-9]{8}-[0-9]{6}-[0-9a-f]{6}\z")
+                &&(File.GetAttributes(p)&FileAttributes.ReparsePoint)==0&&OrdinaryFile(Below(p,RollbackJournal)))
+            .OrderByDescending(p=>Path.GetFileName(p),StringComparer.Ordinal).FirstOrDefault();
+    }
+    static List<RollbackFile> ReadRollback(string dir,string backup,Dictionary<string,string> current){
+        string marker=Below(backup,RollbackJournal);
+        if(!Same(backup,Below(dir,Path.GetFileName(backup)))||!OrdinaryFile(marker)||
+            new FileInfo(marker).Length>2097152)throw new IOException("Rollback journal missing or invalid.");
+        if((File.GetAttributes(backup)&FileAttributes.ReparsePoint)!=0)throw new IOException("Rollback backup is a link.");
+        var lines=File.ReadAllLines(marker,Encoding.UTF8);
+        if(lines.Length<2||lines.Length>12000||lines[0]!="Ayu Desktop rollback journal v2")throw new IOException("Invalid rollback journal.");
+        var names=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var entries=new List<RollbackFile>();
+        var former=RetiredFiles().GroupBy(x=>x.Key,StringComparer.OrdinalIgnoreCase)
+            .ToDictionary(x=>x.Key,x=>x.Select(y=>y.Value).ToArray(),StringComparer.OrdinalIgnoreCase);
+        foreach(var line in lines.Skip(1)){
+            var p=line.Split('\t');
+            if(p.Length!=3||!ProductRelative(p[2])||!Digest(p[0])||!Digest(p[1])||(p[0]=="-"&&p[1]=="-")||!names.Add(p[2]))
+                throw new IOException("Invalid rollback record.");
+            string name=p[2], old=p[0], next=p[1], expected;
+            if(next!="-"){
+                if(!current.TryGetValue(name,out expected)||!Same(next,expected))throw new IOException("Unexpected installed product file.");
+            }else{
+                string[] allowed;
+                if(current.ContainsKey(name)||!former.TryGetValue(name,out allowed)||!allowed.Any(h=>Same(h,old)))
+                    throw new IOException("Unexpected retired file.");
+            }
+            var live=Below(dir,name);var saved=Below(backup,name);
+            if(next=="-"?(File.Exists(live)||Directory.Exists(live)):(!OrdinaryFile(live)||!Same(next,Sha(live))))
+                throw new IOException("Current file has changed: "+name);
+            if(old!="-"&&(!OrdinaryFile(saved)||!Same(old,Sha(saved))))
+                throw new IOException("Backup checksum mismatch: "+name);
+            entries.Add(new RollbackFile(name,old,next));
+        }
+        if(current.Keys.Any(n=>!names.Contains(n))||!entries.Any(x=>Same(x.Name,Exe)&&x.OldHash!="-"))
+            throw new IOException("The backup is not a complete previous program version.");
+        return entries;
+    }
+    static void RestoreBackup(string dir,string backup,Dictionary<string,string> current){
+        var entries=ReadRollback(dir,backup,current);
+        string stage=Below(dir,"Stage-Rollback-"+Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(stage);
+        var savedCurrent=new List<Tuple<string,string>>();
+        var restored=new List<string>();
+        var stageDirs=new List<string>();
+        try {
+            foreach(var item in entries){
+                string live=Below(dir,item.Name), held=Below(stage,item.Name), saved=Below(backup,item.Name);
+                // Recheck at the mutation boundary; never overwrite an unknown file.
+                if(item.NewHash!="-"){
+                    if(!OrdinaryFile(live)||!Same(Sha(live),item.NewHash))throw new IOException("Current file changed: "+item.Name);
+                    Directory.CreateDirectory(Path.GetDirectoryName(held));File.Move(live,held);
+                    savedCurrent.Add(Tuple.Create(held,live));
+                    for(var d=Path.GetDirectoryName(held);d!=null&&!Same(d,stage);d=Path.GetDirectoryName(d))stageDirs.Add(d);
+                }
+                if(item.OldHash!="-"){
+                    if(!OrdinaryFile(saved)||!Same(Sha(saved),item.OldHash))throw new IOException("Backup changed: "+item.Name);
+                    Directory.CreateDirectory(Path.GetDirectoryName(live));
+                    using(var input=new FileStream(saved,FileMode.Open,FileAccess.Read,FileShare.Read))
+                    using(var output=new FileStream(live,FileMode.CreateNew,FileAccess.Write,FileShare.None)){
+                        restored.Add(live);input.CopyTo(output);
+                    }
+                    if(!Same(Sha(live),item.OldHash))throw new IOException("Restored checksum mismatch: "+item.Name);
+                }
+            }
+            File.Move(Below(backup,RollbackJournal),Below(backup,RollbackJournal+".consumed"));
+        }catch(Exception ex){
+            bool complete=true;
+            foreach(var file in restored.AsEnumerable().Reverse())try{File.Delete(file);}catch{complete=false;}
+            foreach(var pair in savedCurrent.AsEnumerable().Reverse())try{File.Move(pair.Item1,pair.Item2);}catch{complete=false;}
+            throw new IOException((complete?"Rollback failed; the current version was retained.":"Rollback incomplete; keep the recovery directory: "+stage),ex);
+        }
+        // Cleanup precisely the files we moved into the unique stage, not an arbitrary directory tree.
+        foreach(var pair in savedCurrent)try{File.Delete(pair.Item1);}catch{}
+        foreach(var folder in stageDirs.Distinct().OrderByDescending(d=>d.Length))try{Directory.Delete(folder,false);}catch{}
+        try{Directory.Delete(stage,false);}catch{}
+    }
+
 #if UNINSTALL
+    static int Rollback(string[] args){
+        string dir=Registered();
+        if(String.IsNullOrEmpty(dir)||!Same(dir,Path.GetFullPath(dir))||Same(dir,Path.GetPathRoot(dir)))throw new IOException("No registered installation.");
+        string source=Below(dir,Uninstaller), current=Application.ExecutablePath;
+        if(!OrdinaryFile(source)||!OrdinaryFile(current)||!Same(Sha(source),Sha(current)))throw new IOException("Rollback helper mismatch.");
+        if(args.Length==1&&args[0]=="--rollback"&&Same(source,current)){
+            if(LatestRollback(dir)==null)throw new IOException("No verified previous version.");
+            var temp=Path.Combine(Path.GetTempPath(),"AyuRollback-"+Guid.NewGuid().ToString("N")+".exe");
+            File.Copy(source,temp,false);
+            Process.Start(new ProcessStartInfo(temp,"--rollback-run "+Process.GetCurrentProcess().Id){UseShellExecute=false,WorkingDirectory=Path.GetTempPath()});
+            return 0;
+        }
+        int pid;
+        if(args.Length!=2||args[0]!="--rollback-run"||!Int32.TryParse(args[1],out pid)||Same(source,current))return 2;
+        try{using(var parent=Process.GetProcessById(pid))if(!parent.WaitForExit(10000))throw new IOException("Rollback helper is still running.");}catch(ArgumentException){}
+        bool stopped=false;
+        for(int i=0;i<120;i++){
+            stopped=true;
+            foreach(var p in AppProcesses()){
+                using(p){
+                    string name=null;try{name=p.MainModule.FileName;}catch{}
+                    if(IsAppPath(name,dir))stopped=false;
+                }
+            }
+            if(stopped)break;
+            System.Threading.Thread.Sleep(250);
+        }
+        if(!stopped)throw new IOException("Close Ayu Desktop before rollback.");
+        var backup=LatestRollback(dir);
+        if(backup==null)throw new IOException("No verified previous version.");
+        var files=Files();files.Add(Uninstaller,Sha(source));
+        RestoreBackup(dir,backup,files);
+        MessageBox.Show("\u5df2\u56de\u9000\u5230\u4e0a\u4e00\u4e2a\u7248\u672c\uff0c\u4e2a\u4eba\u6570\u636e\u5df2\u4fdd\u7559\u3002\u8bf7\u91cd\u65b0\u6253\u5f00\u963f\u865e\u684c\u9762\u3002",Name,MessageBoxButtons.OK,MessageBoxIcon.Information);
+        return 0;
+    }
 
     static int Remove(string[] args){
 
@@ -614,6 +748,7 @@ static class Edition {
         var files=Files();var dirs=new List<string>();var retiredDirs=new List<string>();
 
         var replaced=new List<Tuple<string,string>>();
+        var rollbackFiles=new List<RollbackFile>();
 
 
 
@@ -656,16 +791,18 @@ static class Edition {
 
                 Directory.CreateDirectory(Path.GetDirectoryName(old));
 
+                string oldHash="-";
                 if(File.Exists(old)){
 
                     if((File.GetAttributes(old)&FileAttributes.ReparsePoint)!=0)throw new IOException("跳过更新，存在文件链接。");
 
                     Directory.CreateDirectory(Path.GetDirectoryName(saved));
 
+                    oldHash=Sha(old);
                     File.Move(old,saved);replaced.Add(Tuple.Create(saved,old));
 
                 }
-
+                rollbackFiles.Add(new RollbackFile(name,oldHash,files[name]));
                 File.Move(next,old);replaced.Add(Tuple.Create(old,next));
 
                 for(string d=Path.GetDirectoryName(next);d!=null&&!Same(d,stage);d=Path.GetDirectoryName(d))dirs.Add(d);
@@ -683,6 +820,7 @@ static class Edition {
                 if(!File.Exists(old)||(File.GetAttributes(old)&FileAttributes.ReparsePoint)!=0||!Same(Sha(old),pair.Value))continue;
                 Directory.CreateDirectory(Path.GetDirectoryName(saved));
                 File.Move(old,saved);replaced.Add(Tuple.Create(saved,old));
+                rollbackFiles.Add(new RollbackFile(pair.Key,pair.Value,"-"));
                 for(string d=Path.GetDirectoryName(old);d!=null&&!Same(d,dir);d=Path.GetDirectoryName(d))retiredDirs.Add(d);
             }
 
@@ -690,11 +828,19 @@ static class Edition {
 
                 throw new InvalidDataException("写入后校验失败，文件可能被占用。\n"+pair.Key);
 
+            // The journal is created only for a complete replacement. A failed
+            // transaction removes it again; historical backups without a journal
+            // are preserved but are never presented as a safe one-click rollback.
+            if(rollbackFiles.Any(x=>Same(x.Name,Exe)&&x.OldHash!="-")){
+                var records=new[]{"Ayu Desktop rollback journal v2"}.Concat(rollbackFiles.Select(x=>x.OldHash+"\t"+x.NewHash+"\t"+x.Name));
+                File.WriteAllLines(Below(backup,RollbackJournal),records,new UTF8Encoding(false));
+            }
             finish();
 
 
 
         }catch(Exception e){
+            try{File.Delete(Below(backup,RollbackJournal));}catch{}
 
 
 
@@ -1244,6 +1390,7 @@ static string NameForSetup(){return "阿虞桌面 · 安装程序";}
 
 #if UNINSTALL
 
+            if(args.Length>0&&(args[0]=="--rollback"||args[0]=="--rollback-run"))return Rollback(args);
             return Remove(args);
 
 #else
@@ -1264,7 +1411,7 @@ static string NameForSetup(){return "阿虞桌面 · 安装程序";}
 
 #if UNINSTALL
 
-            ||args[0]=="--remove"
+            ||args[0]=="--remove"||args[0]=="--rollback"||args[0]=="--rollback-run"
 
 #endif
 

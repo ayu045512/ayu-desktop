@@ -85,10 +85,10 @@ def tree(where,prefix):
 def compile_dotnet(dest,manifest,uninstall=False):
  flags=['/nologo','/target:winexe','/platform:x64','/optimize+','/codepage:65001','/win32icon:'+str(source/'packaging/ayu.ico'),'/out:'+str(dest),
   '/r:Microsoft.CSharp.dll','/r:System.IO.Compression.dll','/r:System.IO.Compression.FileSystem.dll','/resource:'+str(manifest)+',Files']
+ flags.append('/resource:'+str(obj/'retired.txt')+',RetiredFiles')
  if uninstall:flags.append('/define:UNINSTALL')
  else:
   flags.append('/resource:'+str(obj/'payload.zip')+',Payload')
-  flags.append('/resource:'+str(obj/'retired.txt')+',RetiredFiles')
  subprocess.run([str(csc),*flags,str(here/'Setup.cs')],check=True)
 retired={}
 # These normal-production features are disabled. Their source and developer

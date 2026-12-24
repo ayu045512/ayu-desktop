@@ -17,6 +17,7 @@ struct ApplicationSettingsTestPorts {
     std::wstring executablePath;
     std::shared_ptr<application_settings::IUpdateInstaller> installer;
     std::function<std::string(const std::string&)> chooseDataDirectory;
+    bool githubReleaseProtocol = false;
 };
 struct ApplicationSettingsOptions {
     std::string preferencesPath;
@@ -66,6 +67,7 @@ public:
     void SetUpdateObserver(UpdateObserver);
     std::optional<std::wstring> HandlePage(const ui::ApplicationSettingsPageCommand&, HWND = nullptr);
     std::wstring State() const;
+    application_settings::UpdateState Update() const;
     // Restore 前返回配置意图（新用户默认开启），异步恢复后自启值来自系统读回。
     application_settings::Preferences Preferences() const;
     application_settings::Preferences::PerformanceSettings PerformanceSettings() const;
