@@ -380,6 +380,9 @@ void CardMaterialRegression() {
                 if(expected) ++ink;
                 if(expected!=drawn) ++mismatches;
             }
+            if(ink<=100||mismatches>=ink/20)
+                std::cerr<<"clock artwork mismatch: style="<<static_cast<int>(style)<<" wide="<<wide
+                         <<" ink="<<ink<<" mismatches="<<mismatches<<" offset="<<dx<<','<<dy<<'\n';
             Check(ink>100 && mismatches<ink/20,"clock artwork stays centred with its original proportions");
         }
     }

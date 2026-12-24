@@ -384,7 +384,8 @@ int main(int argc,char** argv){
     const auto collectionCost=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-collectionBegin).count();
     Check(inCollection&&pad.Visible()&&pad.Handle()==native&&pad.Presence()==presence&&visibility==1,
           "collection click stays in the same visible launchpad without a close cycle");
-    BOOL animations=TRUE;SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION,0,&animations,0);
+    BOOL animations=TRUE;Check(SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION,0,&animations,0)!=FALSE,"read Windows animation preference");
+    std::cout<<"Windows client-area animations: "<<(animations?"enabled":"disabled")<<'\n';
     const auto initialBounds=pad.CollectionBounds();Pump(55);const auto middle=pad.CollectionBounds();
     Check(!animations||middle.width>initialBounds.width,"collection expansion advances in real frame messages");
     const auto collectionSearchDeadline=GetTickCount64()+2000;
@@ -523,11 +524,16 @@ int main(int argc,char** argv){
           "live EDIT yields to retained text while the launchpad is still visibly closing");
     Pump(45);SaveFrame(pad,L"closing-motion.bmp");
     Check(!animations||pad.Presence()<closeFrom,"closing progresses with real display frame messages");
-    // Reverse a close, then complete another close and a fresh open.
-    Check(pad.Show({},true),"rapid close-open reversal succeeds");Pump(700);
+    // With reduced motion the close has already completed; the next open
+    // is fresh, not a reversal. Check both contracts without changing Windows.
+    Check(animations||!IsWindowVisible(pad.Handle()),"reduced-motion close hides the launchpad immediately");
+    Check(pad.Show({},true),"rapid close-open succeeds");
+    const auto restoredDeadline=GetTickCount64()+2500;
+    while(GetTickCount64()<restoredDeadline&&(pad.Animating()||!IsWindowVisible(retainedEdit)))Pump(10);
     wchar_t reversedText[16]{};GetWindowTextW(retainedEdit,reversedText,16);
-    Check(pad.Visible()&&IsWindowVisible(retainedEdit)&&std::wstring(reversedText)==L"App",
-          "reversal preserves query and restores input without another EDIT");
+    Check(pad.Visible()&&pad.SearchHandle()==retainedEdit&&IsWindowVisible(retainedEdit)&&
+          std::wstring(reversedText)==(animations?L"App":L""),
+          "animated reversal preserves query; reduced-motion fresh open clears query; both reuse EDIT");
     pad.Hide();Pump(600);
     Check(!IsWindowVisible(pad.Handle())&&IsWindow(retainedEdit),"completed close keeps input resources for reuse");
     Check(pad.Show({},true),"fresh open after animation completes");

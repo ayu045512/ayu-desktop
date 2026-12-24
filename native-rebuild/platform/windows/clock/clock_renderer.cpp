@@ -438,7 +438,12 @@ bool ClockRenderer::Render(clock::Style style, const clock::Appearance& appearan
     if (card) {
         const float side=std::min(fullWidth,fullHeight);
         target->SetTransform(D2D1::Matrix3x2F::Translation((fullWidth-side)/2,(fullHeight-side)/2));
+        // Keep the artwork inside the same square design at every panel aspect
+        // ratio. Localized text can otherwise overflow into a widened panel
+        // (but be clipped by the bitmap boundary on a square panel).
+        target->PushAxisAlignedClip(D2D1::RectF(0,0,side,side),D2D1_ANTIALIAS_MODE_ALIASED);
         success=DrawCard(state_->write.get(),state_->draw.get(),target.get(),style,appearance,time,side);
+        target->PopAxisAlignedClip();
     }
     for (const auto& prepared:lines) {
         Com<ID2D1SolidColorBrush> brush;

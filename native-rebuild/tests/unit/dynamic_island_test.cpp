@@ -687,14 +687,22 @@ void CheckExpandedWidgets(){
     Check(!shrinking.animating&&shrinking.width==PreviewPx(372)&&shrinking.height==PreviewPx(182),"four widgets animate back to the standard music layout with navigation");
     auto large=display;large.size=IslandSize::Large;large.bounce=IslandBounce::Bouncy;
     window.ReleasePreview();window.Preview(large,false);
+    BOOL workspaceAnimations=TRUE;
+    Check(SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION,0,&workspaceAnimations,0)!=FALSE,"read workspace animation preference");
+    std::cout<<"Windows client-area animations: "<<(workspaceAnimations?"enabled":"disabled")<<'\n';
     unsigned largeFrames=0;IslandPreviewFrame largeFrame;
     do{
         largeFrame=window.Preview(large,true,.02f);
-        Check(largeFrame.width<=960&&largeFrame.height+static_cast<unsigned>(std::ceil(largeFrame.topOffset))<=300,
+        Check(largeFrame.width>0&&largeFrame.height>0&&
+            largeFrame.pixels.pixels.size()==static_cast<std::size_t>(largeFrame.width)*largeFrame.height&&
+            largeFrame.width<=960&&largeFrame.height+static_cast<unsigned>(std::ceil(largeFrame.topOffset))<=300,
             "large four-widget bounce stays within the complete preview scene");
         ++largeFrames;
     }while(largeFrame.animating&&largeFrames<200);
-    Check(!largeFrame.animating&&largeFrames>1,"large four-widget bounce finishes without stopping on a render error");
+    const auto targetLarge=window.Preview(large,true);
+    Check(!largeFrame.animating&&(workspaceAnimations?largeFrames>1:largeFrames==1)&&
+          largeFrame.width==targetLarge.width&&largeFrame.height==targetLarge.height&&
+          !targetLarge.pixels.pixels.empty(),"large four-widget bounce settles at rendered target; reduced motion reaches it immediately");
     display.expandedWidgets={};window.SetDisplay(display);window.Settle();
     RECT rect{};GetClientRect(before,&rect);Check(window.Expanded()&&rect.bottom==IslandPx(188,static_cast<int>(GetDpiForWindow(before))),"empty layout preserves navigation and its component area");
     SaveFrame(window.Frame(),L"expanded-workspace-empty.png");
@@ -2282,15 +2290,23 @@ void Scenario(){
                 IslandDisplay from;from.shape=IslandShape::Capsule;
                 const auto start=window.Preview(from,false);
                 auto to=from;to.shape=IslandShape::Standard;
+                BOOL shapeAnimations=TRUE;
+                Check(SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION,0,&shapeAnimations,0)!=FALSE,"read shape animation preference");
                 auto mid=window.Preview(to,false,1.f/30);
-                Check(mid.animating&&mid.shapeMix>0&&mid.shapeMix<1&&mid.topOffset>0&&mid.topOffset<start.topOffset,
+                Check(!mid.pixels.pixels.empty()&&(shapeAnimations?
+                      (mid.animating&&mid.shapeMix>0&&mid.shapeMix<1&&mid.topOffset>0&&mid.topOffset<start.topOffset):
+                      (!mid.animating&&mid.shapeMix==1&&mid.topOffset==0)),
                       "preview shape morph has continuous shoulders and top position");
                 const auto reversed=window.Preview(from,false,1.f/30);
-                Check(reversed.animating&&reversed.shapeMix>0&&reversed.shapeMix<1,"reversal retains intermediate shape");
+                Check(!reversed.pixels.pixels.empty()&&(shapeAnimations?
+                      (reversed.animating&&reversed.shapeMix>0&&reversed.shapeMix<1):
+                      (!reversed.animating&&reversed.shapeMix==0&&reversed.topOffset==start.topOffset)),
+                      "reversal retains intermediate shape or snaps back in reduced motion");
                 to.size=IslandSize::Large;
                 unsigned frames=0;
                 do {mid=window.Preview(to,true,1.f/30);++frames;}while(mid.animating&&frames<90);
-                Check(frames>3&&frames<90&&mid.shapeMix==1&&mid.width>start.width&&mid.height>start.height,
+                Check((shapeAnimations?frames>3&&frames<90:frames==1)&&!mid.animating&&
+                      !mid.pixels.pixels.empty()&&mid.shapeMix==1&&mid.width>start.width&&mid.height>start.height,
                       "preview geometry transition settles and stops");
                 const auto stable=window.Preview(to,true,1.f/30);
                 Check(!stable.animating&&stable.pixels.pixels==mid.pixels.pixels,"settled sample needs no recurring frames");
