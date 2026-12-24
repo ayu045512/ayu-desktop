@@ -26,8 +26,36 @@ function Reject([string]$path,[bool]$picked,[string]$label) {
     if(!$refused){throw "Unexpectedly accepted: $label"}
     "PASS $label"
 }
-$root=Join-Path $env:TEMP ('AyuPath-'+[Guid]::NewGuid().ToString('N').Substring(0,8))
-New-Item -ItemType Directory -Path $root | Out-Null
+# TEMP may use an 8.3 alias on hosted Windows runners. Resolve the real
+# spelling of the existing fixture independently of the installer before
+# constructing expected destinations; keep the exact equality assertions.
+Add-Type -TypeDefinition @"
+using System;
+using System.Text;
+using System.ComponentModel;
+using System.Runtime.InteropServices;
+public static class AyuInstallPathFixture {
+    [DllImport("kernel32.dll", CharSet=CharSet.Unicode, SetLastError=true)]
+    private static extern uint GetLongPathName(string path, StringBuilder output, uint capacity);
+    [DllImport("kernel32.dll", CharSet=CharSet.Unicode, SetLastError=true)]
+    private static extern uint GetShortPathName(string path, StringBuilder output, uint capacity);
+    public static string LongPath(string path) {
+        var buffer = new StringBuilder(32768);
+        uint count = GetLongPathName(path, buffer, (uint)buffer.Capacity);
+        if (count == 0) throw new Win32Exception(Marshal.GetLastWin32Error());
+        if (count >= buffer.Capacity) throw new InvalidOperationException("Fixture path is too long");
+        return buffer.ToString();
+    }
+    public static string ShortPath(string path) {
+        var buffer = new StringBuilder(32768);
+        uint count = GetShortPathName(path, buffer, (uint)buffer.Capacity);
+        return count == 0 || count >= buffer.Capacity ? path : buffer.ToString();
+    }
+}
+"@
+$rootInput=Join-Path $env:TEMP ('AyuPath-'+[Guid]::NewGuid().ToString('N').Substring(0,8))
+New-Item -ItemType Directory -Path $rootInput | Out-Null
+$root=[AyuInstallPathFixture]::LongPath($rootInput)
 $parent=Join-Path $root 'Software'
 New-Item -ItemType Directory -Path $parent | Out-Null
 $marker=Join-Path $parent 'other-app.txt'
@@ -36,6 +64,16 @@ $hash=(Get-FileHash -LiteralPath $marker).Hash
 $child=Join-Path $parent '阿虞桌面'
 Equal (Resolve $parent $true) $child 'browse occupied parent'
 Equal (Resolve $parent $false) $child 'type occupied parent'
+$aliasParent=Join-Path $rootInput 'Software'
+Equal (Resolve $aliasParent $true) $child 'browse parent through original TEMP spelling'
+Equal (Resolve $aliasParent $false) $child 'type parent through original TEMP spelling'
+$shortParent=[AyuInstallPathFixture]::ShortPath($parent)
+if($shortParent -ne $parent) {
+    Equal (Resolve $shortParent $true) $child 'browse occupied parent through actual 8.3 alias'
+    Equal (Resolve $shortParent $false) $child 'type occupied parent through actual 8.3 alias'
+} else {
+    Write-Host 'NOTE: filesystem has no distinct 8.3 alias for this fixture'
+}
 Equal (Test-Path -LiteralPath $child) $false 'resolution has no filesystem side effects'
 Equal (Call 'ValidateTarget' @($child)) $false 'resolved target is first install'
 $empty=Join-Path $root 'Empty'
