@@ -22,7 +22,7 @@ struct Transport final:IUpdateTransport{
     std::atomic<int> calls{0};bool offline=false;
     ManifestResponse Fetch(const Cancellation&) override{
         ++calls;if(offline)return {{},"update-offline"};
-        const std::string tag="v1.0.1-preview.6",name="Ayu-Desktop-1.0.1-x64-Setup.exe",repo="https://github.com/ayu045512/ayu-desktop/releases/";
+        const std::string tag="v1.0.1-preview.7",name="Ayu-Desktop-1.0.1-x64-Setup.exe",repo="https://github.com/ayu045512/ayu-desktop/releases/";
         auto release=J{{"draft",false},{"prerelease",true},{"tag_name",tag},{"html_url",repo+"tag/"+tag},
             {"assets",J::array({J{{"name",name},{"state","uploaded"},{"size",42},{"digest","sha256:"+std::string(64,'a')},{"browser_download_url",repo+"download/"+tag+"/"+name}}})}};
         return {J::array({release}).dump(),{}};

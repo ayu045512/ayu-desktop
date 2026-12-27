@@ -17,6 +17,7 @@ struct CanvasMountPorts {
     std::function<void(bool,bool)> gameWallLockAudit; // Successful position-lock menu changes only.
     std::function<std::unique_ptr<CanvasFeature>(const std::string&)> systemFixtureForTest={};
     std::function<void(const std::wstring&)> revealFolderForTest={};
+    std::function<bool(HMONITOR,MONITORINFO&)> monitorInfoForTest={};
 };
 class CanvasWidgets final {
 public:

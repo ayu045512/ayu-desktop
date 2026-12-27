@@ -127,7 +127,7 @@ private:
         WidgetWindowPorts p;
         p.glassScope=spec_.scope;
         p.keepShowDesktopIntent=true;
-        p.passiveMouse=true;if(mount_)p.desktopChildParent=mount_->host;
+        p.passiveMouse=true;if(mount_){p.desktopChildParent=mount_->host;p.monitorInfo=mount_->monitorInfoForTest;}
         // System and game wall default to zero whole-plate amplitude; an
         // explicit per-component setting can enable their whole animation.
         p.wholeCardHover=true;

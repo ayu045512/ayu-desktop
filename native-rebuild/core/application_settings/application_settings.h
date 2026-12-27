@@ -15,7 +15,7 @@ inline constexpr char CurrentVersion[] = "1.0.1";
 inline constexpr char NativeRuntime[] = "native-win32";
 inline constexpr char NativeChannel[] = "native-verification";
 // Product version is 1.0.1; the fourth component identifies the preview release build.
-inline constexpr char CurrentRelease[] = "1.0.1.5";
+inline constexpr char CurrentRelease[] = "1.0.1.6";
 inline constexpr char ManifestUrl[] = "https://api.github.com/repos/ayu045512/ayu-desktop/releases?per_page=10";
 
 struct Preferences {

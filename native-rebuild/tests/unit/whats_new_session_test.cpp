@@ -70,44 +70,44 @@ void Memory(){
 }
 void CurrentCandidate(){
     // Real default release from application_settings, not a hand-supplied
-    // fake version: users upgrading preview.4 still see preview.5 exactly once.
-    Check(std::string(lume::application_settings::CurrentRelease)=="1.0.1.5","current candidate identity");
+    // fake version: users upgrading preview.5 still see preview.6 exactly once.
+    Check(std::string(lume::application_settings::CurrentRelease)=="1.0.1.6","current candidate identity");
     Files installed;
-    installed.values[path]=R"({"version":1,"seen":"1.0.1.4"})";
+    installed.values[path]=R"({"version":1,"seen":"1.0.1.5"})";
     WhatsNewSession upgraded(path,true,&installed);
     const auto note=upgraded.Pending();
-    Check(note.has_value(),"fourth candidate upgrades to fifth with one notice");
+    Check(note.has_value(),"fifth candidate upgrades to sixth with one notice");
     std::string wire;wire.reserve(note->size());
     for(const auto ch:*note){Check(ch<=0x7f,"current message wire is ASCII");wire+=static_cast<char>(ch);}
     const auto json=nlohmann::json::parse(wire);
-    Check(json["release"]=="1.0.1.5"&&json["displayVersion"]=="1.0.1"&&json["bullets"]["en"].size()==6,
-        "notice identifies fifth candidate while retaining public display version");
-    Check(!upgraded.Acknowledge("1.0.1.4")&&upgraded.Pending().has_value(),"old receipt cannot acknowledge current notes");
-    Check(upgraded.Acknowledge("1.0.1.5")&&!upgraded.Pending(),"current dismissal stores only the new receipt");
+    Check(json["release"]=="1.0.1.6"&&json["displayVersion"]=="1.0.1"&&json["bullets"]["en"].size()==6,
+        "notice identifies sixth candidate while retaining public display version");
+    Check(!upgraded.Acknowledge("1.0.1.5")&&upgraded.Pending().has_value(),"old receipt cannot acknowledge current notes");
+    Check(upgraded.Acknowledge("1.0.1.6")&&!upgraded.Pending(),"current dismissal stores only the new receipt");
     const auto saved=installed.values[path];
-    Check(nlohmann::json::parse(saved)["seen"]=="1.0.1.5","exact current receipt");
+    Check(nlohmann::json::parse(saved)["seen"]=="1.0.1.6","exact current receipt");
     WhatsNewSession nextStart(path,true,&installed);
-    Check(!nextStart.Pending(),"fifth candidate stays quiet on later manager restarts");
-    WhatsNewSession previous(path,true,&installed,"1.0.1.4");
-    Check(!previous.Pending()&&installed.values[path]==saved,"same display-version rollback preserves fifth receipt");
+    Check(!nextStart.Pending(),"sixth candidate stays quiet on later manager restarts");
+    WhatsNewSession previous(path,true,&installed,"1.0.1.5");
+    Check(!previous.Pending()&&installed.values[path]==saved,"same display-version rollback preserves sixth receipt");
     Files fresh;
     WhatsNewSession first(path,false,&fresh);
-    Check(!first.Pending()&&nlohmann::json::parse(fresh.values[path])["seen"]=="1.0.1.5",
+    Check(!first.Pending()&&nlohmann::json::parse(fresh.values[path])["seen"]=="1.0.1.6",
         "clean install records actual current candidate without a notice");
 }
 void Disk(const std::filesystem::path& directory){
     const auto marker=(directory/L"whats-new-probe.json");
     Check(!std::filesystem::exists(marker),"isolated disk fixture only");
     const auto key=marker.u8string();
-    {WhatsNewSession upgrade(key,true,nullptr,"1.0.1.4");
-     Check(upgrade.Pending().has_value()&&upgrade.Acknowledge("1.0.1.4"),"real local file acknowledgment");}
-    {WhatsNewSession restart(key,true,nullptr,"1.0.1.4");
+    {WhatsNewSession upgrade(key,true,nullptr,"1.0.1.5");
+     Check(upgrade.Pending().has_value()&&upgrade.Acknowledge("1.0.1.5"),"real local file acknowledgment");}
+    {WhatsNewSession restart(key,true,nullptr,"1.0.1.5");
      Check(!restart.Pending(),"real local file remembers across object lifetimes");}
     {WhatsNewSession upgrade(key,true);
-     Check(upgrade.Pending().has_value()&&upgrade.Acknowledge("1.0.1.5"),"real prior receipt upgrades to actual fifth candidate");}
+     Check(upgrade.Pending().has_value()&&upgrade.Acknowledge("1.0.1.6"),"real prior receipt upgrades to actual sixth candidate");}
     {WhatsNewSession restarted(key,true);
      Check(!restarted.Pending(),"current real receipt stays quiet after restart");}
-    {WhatsNewSession rolledBack(key,true,nullptr,"1.0.1.4");
+    {WhatsNewSession rolledBack(key,true,nullptr,"1.0.1.5");
      Check(!rolledBack.Pending(),"real previous candidate cannot overwrite newer receipt");}
     Check(std::filesystem::is_regular_file(marker)&&!std::filesystem::exists(directory/L"whats-new-probe.json.tmp"),
         "durable marker exists and no staging file remains");

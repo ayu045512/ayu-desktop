@@ -1,4 +1,4 @@
-// Integration tests drive only windows created on this test's own UI thread.
+// Integration tests drive only windows on this test's private, non-input desktop.
 // No production test hooks, user preferences, or desktop-wide input injection.
 #include "apps/shell/clock_session.h"
 #include "core/clock/clock_controller.h"
@@ -235,7 +235,12 @@ int RestoreChild(const std::string& path) {
 void VerifyRestart(const std::filesystem::path& path,const std::string& expected) {
     const auto command=L"\""+Executable().wstring()+L"\" --restore \""+path.wstring()+L"\"";
     std::wstring mutableCommand=command;
-    STARTUPINFOW startup{};startup.cb=sizeof(startup);PROCESS_INFORMATION process{};
+    // Keep the persistence child on the same isolated desktop, not the user's input desktop.
+    wchar_t station[128]{},desktop[128]{};DWORD count=0;
+    Check(GetUserObjectInformationW(GetProcessWindowStation(),UOI_NAME,station,sizeof station,&count)&&
+          GetUserObjectInformationW(GetThreadDesktop(GetCurrentThreadId()),UOI_NAME,desktop,sizeof desktop,&count),"name private restart desktop");
+    auto target=std::wstring(station)+L"\\"+desktop;
+    STARTUPINFOW startup{};startup.cb=sizeof(startup);startup.lpDesktop=target.data();PROCESS_INFORMATION process{};
     Check(CreateProcessW(nullptr,mutableCommand.data(),nullptr,nullptr,FALSE,CREATE_NO_WINDOW,nullptr,nullptr,&startup,&process)!=FALSE,"launch fresh test process");
     const auto wait=WaitForSingleObject(process.hProcess,15000);
     DWORD exitCode=1;
@@ -417,6 +422,19 @@ void Run(bool resetOnly) {
 }
 int main(int argc,char** argv) {
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
-    try {if(argc==3&&std::string(argv[1])=="--restore")return RestoreChild(argv[2]);Run(argc==2&&std::string(argv[1])=="--reset-only");return 0;}
+    try {
+        if(argc==3&&std::string(argv[1])=="--restore")return RestoreChild(argv[2]);
+        const auto name=L"AyuClockInteraction-"+std::to_wstring(GetCurrentProcessId())+L"-"+std::to_wstring(GetTickCount64());
+        const auto original=GetThreadDesktop(GetCurrentThreadId());
+        const auto isolated=CreateDesktopW(name.c_str(),nullptr,nullptr,0,GENERIC_ALL,nullptr);
+        Check(isolated!=nullptr,"create private non-input clock test desktop");
+        struct PrivateDesktop{HDESK original,isolated;~PrivateDesktop(){SetThreadDesktop(original);CloseDesktop(isolated);}} guard{original,isolated};
+        Check(SetThreadDesktop(isolated)!=FALSE,"attach clock test thread to private desktop");
+        wchar_t active[128]{};DWORD bytes=0;
+        HDESK input=OpenInputDesktop(0,FALSE,DESKTOP_READOBJECTS);
+        if(input){GetUserObjectInformationW(input,UOI_NAME,active,sizeof active,&bytes);CloseDesktop(input);}
+        Check(name!=active,"clock test desktop is not the user's input desktop");
+        Run(argc==2&&std::string(argv[1])=="--reset-only");return 0;
+    }
     catch(const std::exception& error){std::cerr<<error.what()<<'\n';return 1;}
 }

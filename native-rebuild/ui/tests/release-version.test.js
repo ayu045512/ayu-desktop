@@ -10,7 +10,7 @@ const read = relative => fs.readFileSync(new URL(`../../${relative}`, import.met
 test('build and update policy identify the 1.0.1 Ayu release', () => {
   assert.equal(read('CMakeLists.txt').match(/project\(LumeNativeRebuild VERSION ([\d.]+)/)?.[1], version);
   assert.equal(read('core/application_settings/application_settings.h').match(/CurrentVersion\[\] = "([\d.]+)"/)?.[1], version);
-  assert.equal(read('core/application_settings/application_settings.h').match(/CurrentRelease\[\] = "([\d.]+)"/)?.[1], '1.0.1.5');
+  assert.equal(read('core/application_settings/application_settings.h').match(/CurrentRelease\[\] = "([\d.]+)"/)?.[1], '1.0.1.6');
 });
 
 test('Windows numeric and display resource versions match the new release', () => {

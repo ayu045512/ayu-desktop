@@ -288,7 +288,7 @@ int main(){
             const auto* active=organizer::ActiveTab(session.Snapshot(),"default");
             OrganizerViewState v;v.tabs={L"Desktop",L"Files"};v.activeTab=0;v.filterGroups=active->filterGroups;
             const auto layout=LayoutOrganizer(static_cast<float>(r.right)*96/dpi,static_cast<float>(r.bottom)*96/dpi,*active,v);
-            for(const auto& cell:layout.cells)if(std::filesystem::u8path(active->items[cell.index].path).filename()==filename){
+            for(const auto& cell:layout.cells)if(!active->items[cell.index].desktop&&std::filesystem::u8path(active->items[cell.index].path).filename()==filename){
                 return MAKELPARAM(static_cast<int>((cell.bounds.x+cell.bounds.width/2)*dpi/96),
                     static_cast<int>((cell.bounds.y+cell.bounds.height/2)*dpi/96));
             }
@@ -339,10 +339,21 @@ int main(){
         Check(bytes(archivedCollision)=="archive conflict bytes"&&bytes(desktopCollision)=="existing target bytes"&&
             selectedPath(archivedCollision.filename())==archivedCollision,
             "same-name conflict does not overwrite either file or remove the archive reference");
+        // Force a desktop refresh just before the conflicting file is removed.
+        organizer::DesktopSnapshot collisionSnapshot;collisionSnapshot.complete=true;
+        collisionSnapshot.entries.push_back({{"12345678-1234-4234-8234-123456781236",desktopCollision.u8string(),{},organizer::ItemKind::File},true});
+        session.SynchronizeDesktop(collisionSnapshot);
+        bool trackedCollision=false;
+        for(const auto& c:session.Snapshot().collections)for(const auto& i:c.items)
+            if(i.desktop&&i.path==desktopCollision.u8string())trackedCollision=true;
+        Check(trackedCollision,"fixture records desktop collision before deletion");
         std::filesystem::remove(desktopCollision);
         drag(itemPoint(archivedCollision.filename()));
         Check(bytes(desktopCollision)=="archive conflict bytes"&&!std::filesystem::exists(archivedCollision)&&dismissed(desktopCollision),
             "explicitly selected managed file without prior receipt restores when target becomes free");
+        for(const auto& c:session.Snapshot().collections)for(const auto& i:c.items)
+            Check(OrganizerPathKey(i.path)!=OrganizerPathKey(desktopCollision.u8string()),
+                "successful restore clears stale desktop references");
         session.Shutdown();
     }    CoUninitialize();std::cout<<"PASS one 70% organizer with Desktop/Files tabs, actual-root classification, file notifications and reference-only persistence\n";
 }

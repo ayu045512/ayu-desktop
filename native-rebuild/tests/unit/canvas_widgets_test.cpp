@@ -24,6 +24,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <sstream>
 #include <stdexcept>
 #include <set>
 #include <thread>
@@ -1867,12 +1868,14 @@ void MountedManagerChild(const fs::path& profile,const std::wstring& deskName){
                 Check(host&&icon,"create new private desktop host");
             };
             createHost();
-            const HWND ceiling=CreateWindowExW(WS_EX_NOACTIVATE,klass,L"",WS_POPUP|WS_VISIBLE,300,200,500,400,nullptr,nullptr,hinst,nullptr);
+            const HWND ceiling=CreateWindowExW(WS_EX_NOACTIVATE,klass,L"",WS_POPUP|WS_VISIBLE,40,40,80,60,nullptr,nullptr,hinst,nullptr);
             const HWND anchor=CreateWindowExW(WS_EX_TOOLWINDOW|WS_EX_NOACTIVATE,klass,L"",WS_POPUP,0,0,1,1,nullptr,nullptr,hinst,nullptr);
             Check(ceiling&&anchor,"normal ceiling and independent popup anchor");
             auto above=[](HWND a,HWND b){for(HWND w=GetWindow(a,GW_HWNDNEXT);w;w=GetWindow(w,GW_HWNDNEXT))if(w==b)return true;return false;};
             auto mount=std::make_shared<CanvasMountPorts>();
             mount->host=[&]{DWORD pid=0;GetWindowThreadProcessId(host,&pid);return host&&IsWindow(host)&&pid==GetCurrentProcessId()&&GetParent(icon)==host?host:nullptr;};
+            // Emulate a compact CI desktop without changing the user's display mode.
+            mount->monitorInfoForTest=[](HMONITOR,MONITORINFO& info){info.rcMonitor={0,0,1024,768};info.rcWork={0,0,1024,720};info.dwFlags=MONITORINFOF_PRIMARY;return true;};
             mount->systemFixtureForTest=[](const std::string& path){return MakeSystemCanvasFeatureForTest(path,{true,[]{return false;},[]{},[](const std::string&) {}});};
             std::vector<fs::path> openedFolders;mount->revealFolderForTest=[&](const std::wstring& value){openedFolders.emplace_back(value);};
             mount->menuAnchor=[&]{return anchor;};
@@ -1894,9 +1897,13 @@ void MountedManagerChild(const fs::path& profile,const std::wstring& deskName){
                 SendMessageW(target,WM_MOUSEMOVE,MK_LBUTTON,MAKELPARAM(x,y+dy));
                 SendMessageW(target,WM_LBUTTONUP,0,MAKELPARAM(x,y));
                 pump(100);RECT after{};GetWindowRect(target,&after);
-                Check(after.left==before.left&&after.right==before.right&&
-                    (top?(after.top<before.top&&after.bottom==before.bottom):(after.top==before.top&&after.bottom>before.bottom)),
-                    "actual mounted poster edge resizes height and holds opposite edge, not whole-body move");
+                if(!(after.left==before.left&&after.right==before.right&&
+                    (top?(after.top<before.top&&after.bottom==before.bottom):(after.top==before.top&&after.bottom>before.bottom)))){
+                    std::ostringstream detail;detail<<"actual mounted poster edge resize top="<<top<<" point="<<x<<","<<y<<" delta="<<dy
+                        <<" before="<<before.left<<","<<before.top<<","<<before.right<<","<<before.bottom
+                        <<" after="<<after.left<<","<<after.top<<","<<after.right<<","<<after.bottom;
+                    throw std::runtime_error(detail.str());
+                }
                 const auto geometry=snapshot()["geometry"];
                 Check(geometry["x"]==after.left&&geometry["y"]==after.top&&geometry["height"]==after.bottom-after.top,
                     "visual-edge resize commits exact native saved geometry");
@@ -1921,12 +1928,12 @@ void MountedManagerChild(const fs::path& profile,const std::wstring& deskName){
                     auto value=Json::parse(*reply);Check(value.value("ok",false),"mounted component settings succeeded");return value;
                 };
                 setting("canvasGameCover","selectInstance",{{"slot",0}});
-                setting("canvasGameCover","geometry",{{"x",620},{"y",110},{"width",320},{"height",380}});
+                setting("canvasGameCover","geometry",{{"x",540},{"y",110},{"width",320},{"height",380}});
                 setting("canvasGameCover","selectGame",{{"id","4294967200"}});
                 const auto deadline=GetTickCount64()+3500;
                 while(!setting("canvasGameCover","snapshot",Json::object())["settings"].value("coverReady",false)&&GetTickCount64()<deadline)pump(25);
                 Check(setting("canvasGameCover","snapshot",Json::object())["settings"].value("coverReady",false),"actual mounted selected poster decoded");
-                setting("canvasContainer","geometry",{{"x",100},{"y",540},{"width",160},{"height",120}});
+                setting("canvasContainer","geometry",{{"x",100},{"y",440},{"width",160},{"height",120}});
                 setting("canvasContainer","setLayout",{{"value","preview"}});
                 pump(250);
                 auto findTitle=[&](const wchar_t* title,int x){
@@ -1934,16 +1941,24 @@ void MountedManagerChild(const fs::path& profile,const std::wstring& deskName){
                         if(!wcscmp(n,title)&&std::abs(rect.left-x)<3)return h;}
                     return static_cast<HWND>(nullptr);
                 };
-                const auto game=findTitle(L"\u6e38\u620f\u5c55\u793a\u5361",620);
+                const auto game=findTitle(L"\u6e38\u620f\u5c55\u793a\u5361",540);
                 const auto box=findTitle(L"\u7075\u52a8\u6536\u7eb3\u76d2",100);
-                setting("canvasSteam","geometry",{{"x",1100},{"y",100},{"width",420},{"height",240}});
+                // Regression: a preferred x=1100 is legitimately fitted on a small monitor.
+                // The actual HWND must exist at the fitted screen coordinate, not the preferred x.
+                setting("canvasSteam","geometry",{{"x",1100},{"y",80},{"width",420},{"height",240}});
+                Check(findTitle(L"\u6e38\u620f\u5899",604)!=nullptr,"small monitor fits real game wall inside its work area");
+                setting("canvasSteam","geometry",{{"x",520},{"y",80},{"width",420},{"height",240}});
                 auto wallState=setting("canvasSteam","snapshot",Json::object())["settings"];
                 const auto wallDeadline=GetTickCount64()+3500;
                 while((wallState.value("loading",false)||wallState.value("visibleCount",0)==0)&&GetTickCount64()<wallDeadline){
                     pump(25);wallState=setting("canvasSteam","snapshot",Json::object())["settings"];
                 }
-                const auto wall=findTitle(L"\u6e38\u620f\u5899",1100);
-                Check(game&&box&&wall&&wallState.value("visibleCount",0)>0,"find actual game-card, populated game wall and compact container native HWNDs");
+                const auto wall=findTitle(L"\u6e38\u620f\u5899",520);
+                if(!game||!box||!wall||!wallState.value("visibleCount",0)){
+                    std::ostringstream diagnostic;diagnostic<<"mounted discovery game="<<bool(game)<<" container="<<bool(box)<<" wall="<<bool(wall)<<" visible="<<wallState.value("visibleCount",0);
+                    for(auto h:children()){RECT rect{};GetWindowRect(h,&rect);diagnostic<<" HWND("<<rect.left<<","<<rect.top<<","<<rect.right<<","<<rect.bottom<<")";}
+                    throw std::runtime_error(diagnostic.str());
+                }
                 auto dragBody=[&](HWND h,const char* id,int hitX=-1,int hitY=-1){
                     RECT before{},client{};GetWindowRect(h,&before);GetClientRect(h,&client);
                     const int x=hitX>=0?hitX:client.right/2,y=hitY>=0?hitY:client.bottom/2;
@@ -1955,7 +1970,11 @@ void MountedManagerChild(const fs::path& profile,const std::wstring& deskName){
                     auto state=setting(id,"snapshot",Json::object());
                     Check(after.left!=before.left&&after.top!=before.top&&after.right-after.left==before.right-before.left&&after.bottom-after.top==before.bottom-before.top,
                         "whole body drag moves native HWND without resizing");
-                    Check(state["geometry"]["x"]==after.left&&state["geometry"]["y"]==after.top,"body drag saves placement");
+                    if(state["geometry"]["x"]!=after.left||state["geometry"]["y"]!=after.top){
+                        std::ostringstream detail;detail<<"body drag saves placement "<<id<<" before="<<before.left<<","<<before.top
+                            <<" after="<<after.left<<","<<after.top<<","<<after.right<<","<<after.bottom<<" saved="<<state["geometry"].dump();
+                        throw std::runtime_error(detail.str());
+                    }
                 };
                 // The single card uses its visible poster body (height minus
                 // 28 DIP title gutter), not the full transparent HWND edge.
@@ -1963,11 +1982,10 @@ void MountedManagerChild(const fs::path& profile,const std::wstring& deskName){
                 // mouse messages to this isolated mounted native window.
                 const auto gameGeometry=[&]{return setting("canvasGameCover","snapshot",Json::object())["geometry"];};
                 const auto resetGame=[&](bool restore=false){
-                    // This fixture deliberately has a top-level ceiling window
-                    // at (300,200)..(800,600). It remains above the mounted
-                    // host, so use unobstructed desktop coordinates for actual
-                    // pointer hit assertions, then restore the old fixture.
-                    setting("canvasGameCover","geometry",{{"x",restore?620:900},{"y",restore?110:480},{"width",320},{"height",380}});
+                    // The ceiling stays above the mounted host at its upper-left
+                    // corner. The card edge test remains inside the compact test
+                    // work area and unobstructed by that ceiling.
+                    setting("canvasGameCover","geometry",{{"x",restore?540:560},{"y",restore?110:190},{"width",320},{"height",380}});
                     SetWindowPos(game,HWND_TOP,0,0,0,0,SWP_NOMOVE|SWP_NOSIZE|SWP_NOACTIVATE);
                     pump(40);
                 };
@@ -2040,9 +2058,9 @@ void MountedManagerChild(const fs::path& profile,const std::wstring& deskName){
                 const int y=static_cast<int>(8.f+202.f-ch*.5f);
                 const auto wallSnapshot=[&]{return setting("canvasSteam","snapshot",Json::object());};
                 resizeEdge(wall,x,static_cast<int>(std::lround(8.f+202.f-ch)),-32,true,wallSnapshot);
-                setting("canvasSteam","geometry",{{"x",1100},{"y",100},{"width",420},{"height",240}});
+                setting("canvasSteam","geometry",{{"x",520},{"y",80},{"width",420},{"height",240}});
                 resizeEdge(wall,x,210,32,false,wallSnapshot);
-                setting("canvasSteam","geometry",{{"x",1100},{"y",100},{"width",420},{"height",240}});
+                setting("canvasSteam","geometry",{{"x",520},{"y",80},{"width",420},{"height",240}});
                 // Opt-in whole-wall magnification must use the presented,
                 // smaller visual poster edge, then retain native resize.
                 widget_hover::Settings whole{100,100,144};widget_hover::Set(glass_scope::CanvasSteam,&whole);
@@ -2054,7 +2072,7 @@ void MountedManagerChild(const fs::path& profile,const std::wstring& deskName){
                 SendMessageW(wall,WM_MOUSEMOVE,0,MAKELPARAM(visualX,visualY));pump(70);
                 resizeEdge(wall,visualX,visualY,-32,true,wallSnapshot);
                 widget_hover::Set(glass_scope::CanvasSteam,nullptr);SendMessageW(wall,WM_SETTINGCHANGE,0,0);
-                setting("canvasSteam","geometry",{{"x",1100},{"y",100},{"width",420},{"height",240}});
+                setting("canvasSteam","geometry",{{"x",520},{"y",80},{"width",420},{"height",240}});
                 dragBody(wall,"canvasSteam",x,y);
                 Check(idsOf(setting("canvasSteam","snapshot",Json::object())["settings"])==priorIds,"dragging a poster moves whole game wall, preserves game order");
                 // A wall with only one visible card/one column must use the
@@ -2066,12 +2084,12 @@ void MountedManagerChild(const fs::path& profile,const std::wstring& deskName){
                     if(keptGame.empty())keptGame=gameId;else hiddenForNarrow.push_back(gameId);
                 }
                 for(const auto& gameId:hiddenForNarrow)setting("canvasSteam","hide",{{"id",gameId}});
-                setting("canvasSteam","geometry",{{"x",1100},{"y",100},{"width",300},{"height",600}});
+                setting("canvasSteam","geometry",{{"x",520},{"y",80},{"width",300},{"height",600}});
                 Check(setting("canvasSteam","snapshot",Json::object())["settings"].value("visibleCount",0)==1,"single-column wall has exactly one visible poster");
                 resizeEdge(wall,150,144,-32,true,wallSnapshot);
-                setting("canvasSteam","geometry",{{"x",1100},{"y",100},{"width",300},{"height",600}});
+                setting("canvasSteam","geometry",{{"x",520},{"y",80},{"width",300},{"height",600}});
                 resizeEdge(wall,150,570,32,false,wallSnapshot);
-                setting("canvasSteam","geometry",{{"x",1100},{"y",100},{"width",300},{"height",600}});
+                setting("canvasSteam","geometry",{{"x",520},{"y",80},{"width",300},{"height",600}});
                 dragBody(wall,"canvasSteam",150,357);
                 Check(idsOf(setting("canvasSteam","snapshot",Json::object())["settings"])==priorIds,"single-column whole-wall drag preserves ordering");
                 std::cout<<"PASS single-column and multi-poster wall body drag and saved geometry\n";
@@ -2100,12 +2118,12 @@ void MountedManagerChild(const fs::path& profile,const std::wstring& deskName){
                 chooseMenu(game,2,gameBounds.right/2,gameBounds.bottom/2);
                 Check(openedFolders.size()==3&&openedFolders.back()==fs::canonical(profile.parent_path()/L"GameCoverFixture"/L"steamapps"/L"common"/L"LocalPosterGame"),"single poster context menu opens game's installation folder");
                 setting("canvasContainer","setLayout",{{"value","grid"}});
-                setting("canvasContainer","geometry",{{"x",100},{"y",540},{"width",300},{"height",220}});
+                setting("canvasContainer","geometry",{{"x",100},{"y",440},{"width",300},{"height",220}});
                 pump(100);
                 Check(!setting("canvasContainer","snapshot",Json::object())["settings"]["items"].empty(),"container has actual mapped local icon");
                 chooseMenu(box,0,50,50);
                 Check(openedFolders.size()==4&&openedFolders.back()==fs::canonical(profile.parent_path()/L"mapped"),"container file menu opens mapped item's folder");
-                setting("canvasContainer","geometry",{{"x",100},{"y",540},{"width",160},{"height",120}});
+                setting("canvasContainer","geometry",{{"x",100},{"y",440},{"width",160},{"height",120}});
                 setting("canvasContainer","setLayout",{{"value","preview"}});
                 std::cout<<"PASS actual native right-click folder commands for game wall, ring icon, single poster and container; no Explorer launch in fixture\n";
                 mountedMenuTarget=game;mountedMenuFound=false;
@@ -2175,7 +2193,7 @@ void MountedManagerChild(const fs::path& profile,const std::wstring& deskName){
                     const auto reply=many.HandleMessage(std::wstring(msg.begin(),msg.end()),nullptr);
                     Check(reply.has_value(),"multi-row settings reply");auto value=Json::parse(*reply);Check(value.value("ok",false),"multi-row settings action");return value;
                 };
-                const auto geometry=Json{{"x",900},{"y",100},{"width",480},{"height",434}};
+                const auto geometry=Json{{"x",480},{"y",80},{"width",480},{"height",434}};
                 multiSetting("geometry",geometry);
                 const auto multiSnap=[&]{return multiSetting("snapshot",Json::object());};
                 const auto until=GetTickCount64()+3500;

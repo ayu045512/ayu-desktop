@@ -2677,8 +2677,13 @@ struct OrganizerSession::Impl {
                 if(!archive::Missing(row.original)){skip(from,L"桌面已有同名项目或无法访问，未覆盖");continue;}
                 const auto destKey=PathKey(row.original.u8string());
                 bool claimed=false;
+                // The actual destination was checked Missing above. An automatic
+                // desktop reference can still describe the just-deleted file until
+                // the next scan; only an explicit (non-desktop) claim blocks restore.
+                // Move performs its own no-overwrite filesystem check, and Follow
+                // removes the stale desktop reference after a successful commit.
                 for(const auto& box:state.collections)for(const auto& i:box.items)
-                    if(PathKey(i.path)==destKey)claimed=true;
+                    if(!i.desktop&&PathKey(i.path)==destKey)claimed=true;
                 if(claimed){skip(from,L"桌面已有同名收纳引用，未覆盖");continue;}
                 // A user explicitly dragging a tracked file out of a controlled
                 // archive bucket may restore even manually imported payloads

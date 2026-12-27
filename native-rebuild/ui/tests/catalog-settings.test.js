@@ -357,9 +357,15 @@ async function systemPopup(page,slot){
       await popup.hover();
       await page.mouse.wheel(0,direction*900);
       try{
+        // The compositor may settle the portaled popup a frame after scrollTop
+        // reaches the boundary. Wait for the same real hit-test assertion.
         await page.waitForFunction(({id,direction})=>{
           const el=document.getElementById(id);
-          return el&&(direction<0?el.scrollTop<=2:el.scrollTop>=el.scrollHeight-el.clientHeight-2);
+          if(!el||!(direction<0?el.scrollTop<=2:el.scrollTop>=el.scrollHeight-el.clientHeight-2))return false;
+          const target=el.querySelector(`[data-settings-choice-value="${direction<0?"recycle":"clipboard"}"]`);
+          if(!target)return false;
+          const rect=target.getBoundingClientRect();
+          return target.contains(document.elementFromPoint(rect.left+rect.width/2,rect.top+rect.height/2));
         },{id,direction},{timeout:500});
         return;
       }catch(error){
