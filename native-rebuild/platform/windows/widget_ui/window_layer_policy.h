@@ -161,6 +161,9 @@ inline const Entry* IslandPolicy(const Entry& entry) {
     return nullptr;
 }
 inline bool Overlay(const Entry& entry) {
+    // An explicitly opted-in transient popup can sit in front of ordinary
+    // applications, but Blocked() still protects fullscreen and its owner.
+    if(entry.kind==Kind::Popup&&entry.aboveApplications)return true;
     const auto* island=IslandPolicy(entry);
     return island && island->aboveApplications;
 }
@@ -398,7 +401,7 @@ inline bool Register(HWND window, Kind kind, HWND owner = nullptr, bool aboveApp
     if (windows.count(window)) return true;
     if (!SetWindowSubclass(window, Procedure, 0x4c5952, 0)) return false;
     const auto inserted=windows.emplace(window, Entry{kind,owner,IsWindowVisible(window)!=FALSE,false,false,
-        kind==Kind::Island&&aboveApplications,hideFullscreen});
+        (kind==Kind::Island||kind==Kind::Popup)&&aboveApplications,hideFullscreen});
     SetPropW(window, lume::window_ids::LayerRoleProp, reinterpret_cast<HANDLE>(static_cast<ULONG_PTR>(kind) + 1));
     // Aero Peek previews another application by fading ordinary windows. The
     // Dock, widgets and their display companions remain part of the desktop,

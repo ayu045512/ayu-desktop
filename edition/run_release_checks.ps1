@@ -18,6 +18,8 @@ $names = @(
     'lume-organizer-collapse-test',
     'lume-radial-window-test',
     'lume-dock-model-test',
+    'lume-frame-clock-test',
+    'lume-dock-application-layer-test',
     'lume-launchpad-collection-test',
     'lume-ui-integrity-test',
     'lume-diagnostic-report-test',

@@ -79,7 +79,6 @@ bool NativeTaskbarUnlocked() {
         !flag(HKEY_LOCAL_MACHINE, policies, L"TaskbarLockAll");
 }
 UINT TaskbarCreatedMessage() { static const UINT value = RegisterWindowMessageW(L"TaskbarCreated"); return value; }
-constexpr double MinFrameInterval = 1.0 / 90.0;
 constexpr float DragThreshold = 5, DragLift = 12, DragScale = 1.12f;
 constexpr double RecycleAbsorbSeconds = .210, RecycleSettleSeconds = .200, RecycleStillSeconds = .150;
 constexpr std::uint32_t RecycleAccent = 0x9ee5ff;
@@ -1163,7 +1162,11 @@ struct DockWindow::Impl {
         previewLeaving = false;
         ReleasePreviewCards();
         previewWindows.clear();
-        if (preview) ShowWindow(preview, SW_HIDE);
+        if (preview&&(IsWindowVisible(preview)||(GetWindowLongPtrW(preview,GWL_EXSTYLE)&WS_EX_TOPMOST))) {
+            // Hidden hover galleries must not retain an always-on-top band.
+            SetWindowPos(preview,HWND_NOTOPMOST,0,0,0,0,
+                         SWP_NOMOVE|SWP_NOSIZE|SWP_NOACTIVATE|SWP_NOOWNERZORDER|SWP_HIDEWINDOW);
+        }
     }
     std::uint64_t PreviewHit(POINT point) const {
         for (const auto& card : previewCards)
@@ -1187,22 +1190,18 @@ struct DockWindow::Impl {
     }
     void PlacePreview(bool show) {
         constexpr UINT flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER;
-        HWND previewAnchor = desktopLayer.AboveApplications() ? HWND_TOPMOST : HWND_NOTOPMOST;
-        if (desktopLayer.KeepsDesktopDock()) {
-            // An owned preview belongs immediately above its icons, not at
-            // the top of the normal band (HWND_NOTOPMOST's default slot).
-            const HWND above = GetWindow(icons, GW_HWNDPREV);
-            if (above == preview && !(GetWindowLongPtrW(preview, GWL_EXSTYLE) & WS_EX_TOPMOST)) {
-                if (!show) return;
-                SetWindowPos(preview, nullptr, 0, 0, 0, 0, flags | SWP_NOZORDER | SWP_SHOWWINDOW);
-                return;
-            }
-            if (above && !(GetWindowLongPtrW(above, GWL_EXSTYLE) & WS_EX_TOPMOST)) previewAnchor = above;
-        }
-        SetWindowPos(preview, previewAnchor, 0, 0, 0, 0, flags | (show ? SWP_SHOWWINDOW : 0));
+        if(!preview||!icons||!visible||!IsWindowVisible(icons)||desktopLayer.Covered()||desktopLayer.Blocked()
+           ||foreground_windows::IsCaptureOverlay(GetForegroundWindow()))return;
+        // The hover gallery is not the resident Dock. Raise only the gallery
+        // above normal applications without activating it or its owner.
+        // Avoid redundant z-order notifications while the gallery is visible.
+        if(!show&&(GetWindowLongPtrW(preview,GWL_EXSTYLE)&WS_EX_TOPMOST))return;
+        SetWindowPos(preview,HWND_TOPMOST,0,0,0,0,flags|(show?SWP_SHOWWINDOW:0));
     }
     void ShowPreview(std::size_t index) {
-        if (index >= items.size() || layoutX.size() != items.size()) return;
+        if (index >= items.size() || layoutX.size() != items.size() ||
+            !visible||!icons||!IsWindowVisible(icons)||desktopLayer.Covered()||desktopLayer.Blocked()||
+            foreground_windows::IsCaptureOverlay(GetForegroundWindow())) return;
         HidePreview();
         PruneSnapshots();
         const auto& item = items[index];
@@ -1217,11 +1216,15 @@ struct DockWindow::Impl {
         if (!preview) {
             if (!Register(PreviewClass)) return;
             // Accept input: WS_EX_TRANSPARENT would send preview clicks through.
-            preview = CreateWindowExW(WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE |
-                (desktopLayer.KeepsDesktopDock() ? 0 : WS_EX_TOPMOST),
-                PreviewClass, L"阿虞 Dock 窗口预览", WS_POPUP, 0, 0, 1, 1, icons, nullptr, instance, this);
+            // A topmost, Win32-owned popup can reorder its desktop-root
+            // family during Win+D. Keep the visual window independent and
+            // retain the logical owner in the fullscreen/visibility policy.
+            preview = CreateWindowExW(WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+                PreviewClass, L"阿虞 Dock 窗口预览", WS_POPUP, 0, 0, 1, 1, nullptr, nullptr, instance, this);
             if (!preview) return;
-            window_layer::Register(preview,window_layer::Kind::Popup,icons);
+            if(!window_layer::Register(preview,window_layer::Kind::Popup,icons,true)){
+                auto old=preview;preview=nullptr;DestroyWindow(old);return;
+            }
             previewCanvas = std::make_unique<WidgetCanvas>();
         }
         previewIndex = index;
@@ -2090,11 +2093,13 @@ struct DockWindow::Impl {
             if (!self->recycling.started) self->clock.Pause();
             return 0;
         case FrameMessage: {
-            self->clock.Consumed();
+            // Keep one frame in flight through the complete draw/composite.
+            // FrameClock follows the actual output. A fixed 90 fps minimum
+            // interval accidentally halved a 120 Hz output to 60 fps, and
+            // caused uneven refresh division on 144/165/240/360 Hz as well.
+            // A slow painter instead misses only vblanks while it is busy.
+            struct CompleteFrame { FrameClock& clock; ~CompleteFrame(){clock.Consumed();} } completion{self->clock};
             if (!self->visible) { self->clock.Pause(); return 0; }
-            // The bitmap path does a software draw, readback and layered-window
-            // update. On high-refresh displays, skip surplus vblanks.
-            if (AnimationSeconds() - self->lastFrame < MinFrameInterval) return 0;
             const bool moving = self->Step();
             self->Paint();
             // An open drop gap only needs frames while it springs; DragHover

@@ -258,6 +258,29 @@ int main(){
     auto ready=[&]{return mirrors().size()==3&&std::all_of(roots.begin(),roots.end(),[](HWND h){return GetPropW(h,L"AyuDesktopLegacyMaskActive")!=nullptr;});};
     const auto end=GetTickCount64()+4000;while(!ready()&&GetTickCount64()<end)pump();
     Check(ready(),"actual renderer has all three visible mirror children and matching input masks");
+    // Hold the consumer while the high-frequency Dock publishes newer art.
+    // The final frame must not be lost when pointer motion ends.
+    Send(client,Json{{"kind","mirrorPauseFixture"},{"durationMs",800u}},event);
+    const auto beforeDock=bridge.FrameProgress(roots[0]);
+    const auto beforeBar=bridge.FrameProgress(roots[1]);
+    const POINT dockAt{90,100};
+    for(unsigned i=0;i<8;++i){
+      bitmap.pixels[80*320+80]=0xff000000u|i;
+      Check(bridge.Present({roots[0],bitmap.pixels.data(),320,{},dockAt,{320,180},255}),"publish Dock hover frame while renderer busy");
+    }
+    // The ordinary stop-and-wait role remains unchanged, as a control.
+    for(unsigned i=0;i<8;++i)Check(bridge.Present({roots[1],bitmap.pixels.data(),320,{},POINT{440,100},{320,180},255}),"publish control frame");
+    const auto queuedBar=bridge.FrameProgress(roots[1]);
+    Check(queuedBar.first<=beforeBar.first+1,"ordinary mirror preserves stop-and-wait semantics");
+    const auto queuedDock=bridge.FrameProgress(roots[0]);
+    Check(queuedDock.first>=beforeDock.first+8&&queuedDock.second==beforeDock.second,
+          "Dock latest-frame mailbox advances without waiting for compositor");
+    const auto dockEnd=GetTickCount64()+3000;
+    while(bridge.FrameProgress(roots[0]).second!=queuedDock.first&&GetTickCount64()<dockEnd)pump();
+    Check(bridge.FrameProgress(roots[0]).second==queuedDock.first&&ready(),
+          "last Dock animation frame acknowledged without further producer frames");
+    std::cout<<"PASS Dock latest-frame transport retains independent anti-flicker mirrors\n";
+
     // Deliberately hold the private renderer's next mirror acknowledgment
     // beyond the old 100ms deadline: visible legacy art and its input mask
     // must survive normal scheduler/menu/DWM jitter unchanged.
@@ -279,13 +302,21 @@ int main(){
     // old token, back off, then automatically mount a new acknowledged mirror.
     Send(client,Json{{"kind","mirrorPauseFixture"},{"durationMs",3200u}},event);
     Check(surfaces[2]->Present(roots[2],bitmap,nullptr),"publish while private renderer stalled");
+    const auto dockToken=GetPropW(roots[0],MirrorOwnerProp);
+    Check(dockToken!=nullptr&&surfaces[0]->Present(roots[0],bitmap,nullptr),"Dock stall fixture");
     const auto retireEnd=GetTickCount64()+2800;
-    while(GetPropW(roots[2],MirrorOwnerProp)==mirrorToken&&GetTickCount64()<retireEnd)pump();
+    while((GetPropW(roots[2],MirrorOwnerProp)==mirrorToken||GetPropW(roots[0],MirrorOwnerProp)==dockToken)&&GetTickCount64()<retireEnd){
+      if(GetPropW(roots[0],MirrorOwnerProp)==dockToken)
+        Check(surfaces[0]->Present(roots[0],bitmap,nullptr),"continuous Dock frames during stalled renderer");
+      pump();
+    }
+    Check(!GetPropW(roots[0],MirrorOwnerProp)&&!GetPropW(roots[0],L"AyuDesktopLegacyMaskActive")&&IsWindowVisible(roots[0]),
+          "continual latest-frame publications cannot hide stalled renderer");
     Check(!GetPropW(roots[2],MirrorOwnerProp)&&!GetPropW(roots[2],L"AyuDesktopLegacyMaskActive")&&IsWindowVisible(roots[2]),
           "true stall falls back to the visible original and discards stale generation");
     const auto retryEnd=GetTickCount64()+5500;
     while(!ready()&&GetTickCount64()<retryEnd)pump();
-    Check(ready()&&GetPropW(roots[2],MirrorOwnerProp)!=mirrorToken,
+    Check(ready()&&GetPropW(roots[2],MirrorOwnerProp)!=mirrorToken&&GetPropW(roots[0],MirrorOwnerProp)!=dockToken,
           "cached static legacy widget automatically receives fresh mirror and restores input mask after stall");
     std::cout<<"PASS legacy bridge tolerates >100ms acknowledgment jitter and automatically remounts after a genuine stall\n";
     auto above=[](HWND a,HWND b){for(HWND h=GetWindow(a,GW_HWNDNEXT);h;h=GetWindow(h,GW_HWNDNEXT))if(h==b)return true;return false;};

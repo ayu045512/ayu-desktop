@@ -440,13 +440,19 @@ int HiddenTaskbarScenario() {
         preview=FindWindowW(L"LumeNativeDockPreview",nullptr);
         return preview&&IsWindowVisible(preview);
     },1500),"native preference still opens window previews");
-    Check(desktop_level::Above(app,preview)&&desktop_level::Above(preview,icons)&&
-          !(GetWindowLongPtrW(preview,GWL_EXSTYLE)&WS_EX_TOPMOST),
-          "native preview follows the resident Dock below apps instead of raising it");
+    Check(desktop_level::Above(preview,app)&&desktop_level::Above(preview,icons)&&
+          (GetWindowLongPtrW(preview,GWL_EXSTYLE)&WS_EX_TOPMOST)&&
+          (GetWindowLongPtrW(preview,GWL_EXSTYLE)&WS_EX_NOACTIVATE)&&GetWindow(preview,GW_OWNER)==nullptr,
+          "transient preview independently rises above ordinary applications without activation");
+    BelowApplication(dock,app,"opening preview must not lift the resident Dock");
+    dock.RefreshDesktopLayer();
+    Check(IsWindowVisible(preview)&&desktop_level::Above(preview,app),"resident restack keeps the transient gallery above the application");
+    BelowApplication(dock,app,"preview restack still preserves Dock layer");
     lume::taskbar::dockOwner=DockOwner::Windows;
     dock.SyncTaskbarOwner();
-    Check(!IsWindowVisible(icons)&&!IsWindowVisible(bar)&&!IsWindowVisible(preview),
-          "native maximized handoff still hides the large Dock and preview");
+    Check(!IsWindowVisible(icons)&&!IsWindowVisible(bar)&&!IsWindowVisible(preview)&&
+          !(GetWindowLongPtrW(preview,GWL_EXSTYLE)&WS_EX_TOPMOST),
+          "native maximized handoff still hides the large Dock and preview and clears the preview topmost band");
     lume::taskbar::dockOwner=DockOwner::Dock;
     dock.SyncTaskbarOwner();
     BelowApplication(dock,app,"return from native taskbar handoff restores resident layer");

@@ -16,15 +16,21 @@ public:
     LONG ReadClip(HWND,POINT,SIZE,std::vector<uint8_t>&) override;
     void AckClip(HWND,LONG) override;
     void Poll();void Stop();
+    // Read-only frame progress used by the isolated transport regression.
+    std::pair<LONG,LONG> FrameProgress(HWND owner)const;
 private:
     struct Slot{
         Handle mapping;MirrorFrame* frame=nullptr;UINT_PTR token=0;ULONGLONG lastPublish=0,waitingReadySince=0;
-        bool active=false;
+        bool active=false,latestWins=false;
+        LONG lastAck=0;ULONGLONG waitingAckSince=0;
+        std::vector<uint32_t> pendingPixels;
+        POINT pendingAt{};SIZE pendingSize{};BYTE pendingOpacity=255;
         LONG clipGeneration=0;POINT clipAt{};SIZE clipSize{};std::vector<uint8_t> clip;
         ~Slot(){if(frame)UnmapViewOfFile(frame);}
     };
     struct Retry{ULONGLONG after=0;unsigned failures=0;};
     bool Create(HWND,unsigned pixels);
+    bool TryPublish(Slot&,const platform::windows::LegacyVisualFrame&,ULONGLONG);
     bool RetryDue(HWND,ULONGLONG)const;
     void ScheduleRetry(HWND,ULONGLONG);
     bool Unresponsive(Slot&,ULONGLONG);

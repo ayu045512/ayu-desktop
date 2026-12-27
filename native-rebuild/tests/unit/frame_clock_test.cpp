@@ -2,6 +2,8 @@
 #include <windows.h>
 #include <atomic>
 #include <cstdio>
+#include <cmath>
+#include <initializer_list>
 
 using lume::platform::windows::FrameClock;
 
@@ -9,9 +11,55 @@ namespace {
 std::atomic<int> frames{0};
 std::atomic<HWND> target{nullptr};
 FrameClock* frameClockRef = nullptr;
+bool slowFrame=false,queuedDuringPaint=false;
+bool CheckSyntheticCadence(){
+    // Exercise the exact production dispatch gate using virtual display
+    // periods, without pretending these virtual rates are physical displays.
+    const double hzValues[]{59.94,60,75,90,100,120,144,155,165,180,239.76,240,360,480,540};
+    for(double hz:hzValues){
+        const int ticks=static_cast<int>(std::ceil(hz*2));
+        const double period=1.0/hz;
+        for(double renderMs:{1.0,5.0,11.0,24.0}){
+            lume::platform::windows::FrameDispatchGate gate;
+            double finished=-1;int count=0;
+            for(int n=0;n<ticks;++n){
+                double t=n*period;
+                if(finished>=0&&t+1e-10>=finished){gate.Complete();finished=-1;}
+                if(gate.TryAcquire()){++count;finished=t+renderMs/1000.0;}
+            }
+            const int stride=static_cast<int>(std::ceil(renderMs/1000.0/period-1e-10));
+            const int expected=(ticks+stride-1)/stride;
+            if(count!=expected){std::fprintf(stderr,"FAIL %.2fHz %.1fms: %d expected %d\n",hz,renderMs,count,expected);return false;}
+        }
+        std::printf("PASS virtual %.2f Hz: every available refresh, bounded slow frames\n",hz);
+    }
+    constexpr double varying[]{.0167,.0099,.00645,.00417,.00833,.0133,.0111,.007};
+    for(double paint:{.001,.018}){
+        lume::platform::windows::FrameDispatchGate gate;
+        double now=0,until=-1;int accepted=0,missed=0;
+        for(int n=0;n<800;++n){
+            now+=varying[n%8];
+            if(until>=0&&now>=until){gate.Complete();until=-1;}
+            const bool available=until<0;
+            const bool acquired=gate.TryAcquire();
+            if(acquired!=available)return false;
+            if(acquired){++accepted;until=now+paint;}else ++missed;
+        }
+        if((paint<.002&&(accepted!=800||missed))||(paint>.01&&(!accepted||!missed)))return false;
+    }
+    std::printf("PASS nonuniform variable refresh signals and bounded slow paint\n");
+    return true;
+}
 
 LRESULT CALLBACK Procedure(HWND window, UINT message, WPARAM w, LPARAM l) {
     if (message == WM_APP + 1) {
+        if(slowFrame){
+            // Deliberately hold the dispatch gate through a real slow paint.
+            // Even multiple hardware refreshes may not queue another frame.
+            Sleep(45);
+            MSG next{};
+            if(PeekMessageW(&next,window,WM_APP+1,WM_APP+1,PM_NOREMOVE))queuedDuringPaint=true;
+        }
         if (frameClockRef) frameClockRef->Consumed();
         if (window == target.load()) ++frames;
         return 0;
@@ -55,7 +103,7 @@ int main() {
 
     FrameClock frameClock;
     frameClockRef = &frameClock;
-    int failures = 0;
+    int failures = CheckSyntheticCadence()?0:1;
     HWND first = Make();
     if (!first) return 2;
     frameClock.Start(first, WM_APP + 1);
@@ -84,6 +132,9 @@ int main() {
     frameClock.Start(third, WM_APP + 1);
     if (!ExpectFrames("restart same target", third, 300)) ++failures;
 
+    slowFrame=true;queuedDuringPaint=false;
+    if(!ExpectFrames("real slow paint (no queued backlog)",third,350)||queuedDuringPaint)++failures;
+    slowFrame=false;
     frameClock.Pause();
     DestroyWindow(second);
     DestroyWindow(third);

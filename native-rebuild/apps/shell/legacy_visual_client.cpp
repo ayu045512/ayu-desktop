@@ -78,7 +78,14 @@ bool LegacyVisualClient::Unresponsive(Slot& slot,ULONGLONG now){
         return now-slot.waitingReadySince>=ReadyMs;
     }
     slot.waitingReadySince=0;
-    return AtomicRead(&f->generation)!=AtomicRead(&f->ack)&&now-slot.lastPublish>=FrameMs;
+    const auto ack=AtomicRead(&f->ack);
+    if(slot.latestWins){
+        // New publications never reset a stalled renderer's health deadline.
+        if(ack==AtomicRead(&f->generation)&&slot.pendingPixels.empty()){slot.lastAck=ack;slot.waitingAckSince=0;return false;}
+        if(ack!=slot.lastAck||!slot.waitingAckSince){slot.lastAck=ack;slot.waitingAckSince=now;}
+        return now-slot.waitingAckSince>=FrameMs;
+    }
+    return AtomicRead(&f->generation)!=ack&&now-slot.lastPublish>=FrameMs;
 }
 void LegacyVisualClient::DropSlot(HWND owner,bool restore){
     const auto it=slots_.find(owner);if(it==slots_.end())return;
@@ -100,7 +107,7 @@ bool LegacyVisualClient::NeedsActivation(HWND owner)const{
 bool LegacyVisualClient::Create(HWND owner,unsigned pixels){
     if(!Eligible(owner)||!pixels||pixels>MirrorMaxPixels)return false;
     unsigned rounded=65536;while(rounded<pixels&&rounded<MirrorMaxPixels)rounded*=2;pixels=std::min(rounded,static_cast<unsigned>(MirrorMaxPixels));
-    auto slot=std::make_unique<Slot>();slot->token=nextToken_++;
+    auto slot=std::make_unique<Slot>();slot->token=nextToken_++;slot->latestWins=LatestFrameRole(Role(owner));
     slot->mapping.Reset(CreateFileMappingW(INVALID_HANDLE_VALUE,nullptr,PAGE_READWRITE,0,static_cast<DWORD>(MirrorBytes(pixels)),nullptr));
     if(!slot->mapping)return false;
     slot->frame=static_cast<MirrorFrame*>(MapViewOfFile(slot->mapping.h,FILE_MAP_ALL_ACCESS,0,0,MirrorBytes(pixels)));
@@ -115,6 +122,26 @@ bool LegacyVisualClient::Create(HWND owner,unsigned pixels){
         client_.CloseRendererHandle(remote);RemovePropW(owner,MirrorOwnerProp);return false;
     }
     slot->lastPublish=slot->waitingReadySince=GetTickCount64();slots_[owner]=std::move(slot);return true;
+}
+std::pair<LONG,LONG> LegacyVisualClient::FrameProgress(HWND owner)const{
+    const auto i=slots_.find(owner);if(i==slots_.end())return {};
+    return {AtomicRead(&i->second->frame->generation),AtomicRead(&i->second->frame->ack)};
+}
+bool LegacyVisualClient::TryPublish(Slot& slot,const platform::windows::LegacyVisualFrame& src,ULONGLONG now){
+    auto* f=slot.frame;
+    if(!AtomicRead(&f->ready))return false;
+    if(slot.latestWins){
+        if(InterlockedCompareExchange(&f->frameCopyLock,1,0)!=0)return false;
+    }else if(AtomicRead(&f->ack)!=AtomicRead(&f->generation))return false;
+    const LONG generation=AtomicRead(&f->generation);
+    auto* target=FramePixels(f);
+    for(LONG y=0;y<src.size.cy;++y)
+        std::memcpy(target+static_cast<size_t>(y)*src.size.cx,src.pixels+static_cast<size_t>(src.source.y+y)*src.stride+src.source.x,
+            static_cast<size_t>(src.size.cx)*sizeof(uint32_t));
+    f->x=src.screenOrigin.x;f->y=src.screenOrigin.y;f->width=src.size.cx;f->height=src.size.cy;f->opacity=src.opacity;
+    InterlockedExchange(&f->generation,generation==LONG_MAX?1:generation+1);
+    if(slot.latestWins)InterlockedExchange(&f->frameCopyLock,0);
+    slot.lastPublish=now;client_.Wake();return true;
 }
 bool LegacyVisualClient::Present(const platform::windows::LegacyVisualFrame& src){
     if(!Eligible(src.owner)||src.size.cx<=0||src.size.cy<=0||src.source.x<0||src.source.y<0)return false;
@@ -134,14 +161,16 @@ bool LegacyVisualClient::Present(const platform::windows::LegacyVisualFrame& src
         // this false result; make the old child ineligible, then retry later.
         DropSlot(src.owner,false);ScheduleRetry(src.owner,now);return false;
     }
-    const LONG generation=AtomicRead(&f->generation),ack=AtomicRead(&f->ack);
-    if(ack==generation&&AtomicRead(&f->ready)){
-        auto* target=FramePixels(f);
+    if(TryPublish(slot,src,now))slot.pendingPixels.clear();
+    else if(slot.latestWins){
+        // Retain only the latest frame if the renderer is copying, including
+        // the final spring frame just before the Dock goes idle.
+        slot.pendingPixels.resize(count);
         for(LONG y=0;y<src.size.cy;++y)
-            std::memcpy(target+static_cast<size_t>(y)*src.size.cx,src.pixels+static_cast<size_t>(src.source.y+y)*src.stride+src.source.x,
-                static_cast<size_t>(src.size.cx)*sizeof(std::uint32_t));
-        f->x=src.screenOrigin.x;f->y=src.screenOrigin.y;f->width=src.size.cx;f->height=src.size.cy;f->opacity=src.opacity;
-        InterlockedExchange(&f->generation,generation==LONG_MAX?1:generation+1);slot.lastPublish=now;client_.Wake();
+            std::memcpy(slot.pendingPixels.data()+static_cast<size_t>(y)*src.size.cx,
+                src.pixels+static_cast<size_t>(src.source.y+y)*src.stride+src.source.x,
+                static_cast<size_t>(src.size.cx)*sizeof(uint32_t));
+        slot.pendingAt=src.screenOrigin;slot.pendingSize=src.size;slot.pendingOpacity=src.opacity;
     }
     // Initial swap only after a frame has actually been shown. If a host is
     // rebuilt or the renderer is not yet ready, keep the original visual.
@@ -166,6 +195,9 @@ void LegacyVisualClient::Poll(){
         if(GetPropW(owner,MirrorOwnerProp)!=reinterpret_cast<HANDLE>(slot.token)||Unresponsive(slot,now)){
             ++it;DropSlot(owner,true);ScheduleRetry(owner,now);continue;
         }
+        if(slot.latestWins&&!slot.pendingPixels.empty()&&TryPublish(slot,{owner,slot.pendingPixels.data(),
+            static_cast<unsigned>(slot.pendingSize.cx),{},slot.pendingAt,slot.pendingSize,slot.pendingOpacity},now))
+            slot.pendingPixels.clear();
         if(slot.active&&!AtomicRead(&slot.frame->visible)){slot.active=false;platform::windows::LayeredSurface::RestoreLegacyVisualFor(owner);}
         ++it;
     }

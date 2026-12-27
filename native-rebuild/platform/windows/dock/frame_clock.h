@@ -9,12 +9,22 @@
 #include <thread>
 
 namespace lume::platform::windows {
+// A refresh can schedule one frame only until the consumer finishes it.
+// There is no Hz-specific counter: a fast painter can use every vblank at
+// any monitor rate, while a slow painter skips naturally without a backlog.
+class FrameDispatchGate final {
+public:
+    bool TryAcquire(){return !pending_.exchange(true);}
+    void Complete(){pending_=false;}
+private:
+    std::atomic<bool> pending_{false};
+};
 // Posts `message` to `window` once per refresh of the display the window is on
 // (that output's vblank) while running, so animations step in time with the
 // screen instead of a 15.6 ms timer. DwmFlush is only the fallback: with mixed
 // refresh rates it follows the fastest monitor, so a window on a 60 Hz screen
 // next to a 180 Hz one stepped about three times per shown frame, unevenly. At most one frame message is outstanding; the window calls
-// Consumed() when it handles it. Pause() is cheap; the thread idles on a
+// Consumed() when its chosen work is complete. Pause() is cheap; the thread idles on a
 // condition variable until the next Start().
 class FrameClock final {
 public:
@@ -39,7 +49,7 @@ public:
             // A queued frame may belong to the previous target window. Start a
             // new generation and clear the latch so a destroyed target can
             // never leave the next target waiting forever.
-            pending_ = false;
+            pending_.Complete();
             ++generation_;
         }
         if (!thread_.joinable()) thread_ = std::thread([this] { Run(); });
@@ -48,9 +58,9 @@ public:
     void Pause() {
         std::lock_guard<std::mutex> lock(mutex_);
         active_ = false;
-        pending_ = false;
+        pending_.Complete();
     }
-    void Consumed() { pending_ = false; }
+    void Consumed() { pending_.Complete(); }
     bool Running() const { return active_; }
     // QueryPerformanceCounter value of the last vblank of the window's display
     // the clock waited for; 0 before the first one, or while only DwmFlush works.
@@ -78,7 +88,7 @@ private:
             // (possibly destroyed) window. The next loop will read the new
             // target and generation.
             if (!active_ || generation_.load() != generation) continue;
-            if (!pending_.exchange(true) && !PostMessageW(window, message, 0, 0)) pending_ = false;
+            if (pending_.TryAcquire() && !PostMessageW(window, message, 0, 0)) pending_.Complete();
         }
     }
     // The vblank of the output showing a window. Used only on the clock
@@ -137,7 +147,8 @@ private:
     std::thread thread_;
     HWND window_ = nullptr;
     UINT message_ = 0;
-    std::atomic<bool> active_{false}, pending_{false};
+    std::atomic<bool> active_{false};
+    FrameDispatchGate pending_;
     std::atomic<std::uint64_t> generation_{0};
     std::atomic<std::int64_t> lastVBlank_{0};
     bool quit_ = false;

@@ -65,23 +65,40 @@ struct LegacyVisualRenderer::Surface {
         BITMAPINFO info{};info.bmiHeader.biSize=sizeof(BITMAPINFOHEADER);info.bmiHeader.biWidth=w;info.bmiHeader.biHeight=-h;
         info.bmiHeader.biPlanes=1;info.bmiHeader.biBitCount=32;info.bmiHeader.biCompression=BI_RGB;
         dc=CreateCompatibleDC(nullptr);
-        dib=CreateDIBSection(nullptr,&info,DIB_RGB_COLORS,&pixels,mapping.h,static_cast<DWORD>(sizeof(MirrorFrame)));
+        const bool local=LatestFrameRole(role);
+        dib=CreateDIBSection(nullptr,&info,DIB_RGB_COLORS,&pixels,local?nullptr:mapping.h,local?0:static_cast<DWORD>(sizeof(MirrorFrame)));
         if(!dc||!dib||!pixels){DropDib();return false;}
         prev=SelectObject(dc,dib);width=w;height=h;return true;
     }
     bool Tick(HWND host){
         if(!Attach(host))return false;
-        const LONG generation=AtomicRead(&frame->generation);
+        LONG generation=AtomicRead(&frame->generation);
         bool uploaded=false;if(generation!=0&&generation!=rendered){
+            const bool latest=LatestFrameRole(role);
+            struct CopyGuard{volatile LONG* lock=nullptr;~CopyGuard(){Release();}void Release(){if(lock){InterlockedExchange(lock,0);lock=nullptr;}}} guard;
+            if(latest){
+                if(InterlockedCompareExchange(&frame->frameCopyLock,1,0)!=0)return true;
+                guard.lock=&frame->frameCopyLock;generation=AtomicRead(&frame->generation);
+            }
             const LONG w=frame->width,h=frame->height,x=frame->x,y=frame->y;
+            const DWORD opacity=frame->opacity;
             RECT bounds{};GetClientRect(host,&bounds);POINT at{x,y};
-            if(w<=0||h<=0||static_cast<std::uint64_t>(w)*h>capacity||frame->opacity>255||
+            if(w<=0||h<=0||static_cast<std::uint64_t>(w)*h>capacity||opacity>255||
                !ScreenToClient(host,&at)||at.x>=bounds.right||at.y>=bounds.bottom||at.x+w<=bounds.left||at.y+h<=bounds.top||
-               !Dib(w,h)||!SetWindowPos(child,nullptr,at.x,at.y,w,h,SWP_NOACTIVATE|SWP_NOZORDER))return false;
-            POINT source{};SIZE size{w,h};BLENDFUNCTION blend{AC_SRC_OVER,0,static_cast<BYTE>(frame->opacity),AC_SRC_ALPHA};
+               !Dib(w,h))return false;
+            if(latest){
+                std::memcpy(pixels,FramePixels(frame),static_cast<size_t>(w)*h*sizeof(uint32_t));
+                // Release before Windows composition, so the parent may
+                // publish fresh art even while UpdateLayeredWindow is busy.
+                guard.Release();
+            }
+            RECT current{};
+            if(!GetWindowRect(child,&current)||current.left!=x||current.top!=y||current.right!=x+w||current.bottom!=y+h)
+                if(!SetWindowPos(child,nullptr,at.x,at.y,w,h,SWP_NOACTIVATE|SWP_NOZORDER))return false;
+            POINT source{};SIZE size{w,h};BLENDFUNCTION blend{AC_SRC_OVER,0,static_cast<BYTE>(opacity),AC_SRC_ALPHA};
             if(!UpdateLayeredWindow(child,nullptr,nullptr,&size,dc,&source,0,&blend,ULW_ALPHA))return false;
             if(layers::AdjustableLegacy(owner,role)){
-                layers::CaptureAlpha(alpha,w,h,static_cast<const uint32_t*>(pixels),static_cast<BYTE>(frame->opacity));
+                layers::CaptureAlpha(alpha,w,h,static_cast<const uint32_t*>(pixels),static_cast<BYTE>(opacity));
             }
             rendered=generation;uploaded=true;InterlockedExchange(&frame->ack,generation);
         }
