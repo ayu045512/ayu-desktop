@@ -55,7 +55,7 @@ template<class Options> void Verify(const std::filesystem::path& root, bool inAp
     if constexpr (!HasNotifications<Options>::value) {
         Check(false, "desktop composition must own update notification options and session");
     } else {
-        Options options; options.verification = true; options.startHidden = true;
+        Options options; options.verification = true; options.startHidden = true; options.verificationTraylessUpdateLoop = true;
         options.clockPreferencesPath = (root / "clock.json").u8string();
         options.calendarPreferencesPath = (root / "calendar.json").u8string();
         options.performancePreferencesPath = (root / "performance.json").u8string();
@@ -77,7 +77,15 @@ template<class Options> void Verify(const std::filesystem::path& root, bool inAp
         options.updateNotification.statePath = (root / "never-write-production.json").u8string();
         options.updateNotification.testPorts.file = ledger;
         options.updateNotification.testPorts.now = [] { return update_notification::ClockSample{1790726400000LL, 20260930}; };
-        int shown = 0, closed = 0;
+        int shown = 0, closed = 0, automaticShown = 0;
+        // The non-modal reminder is an OS-facing presentation port. This
+        // isolated fixture has no tray, so acknowledge and verify the exact
+        // automatic notice without showing a real icon or popup.
+        options.updateNotification.showAutomatic = [&](const update_notification::Notice& notice) {
+            ++automaticShown;
+            Check(!notice.manual && notice.version == "1.2.0", "verified automatic notice is non-modal and exact");
+            return true;
+        };
         bool checking = false;
         options.onMessage = [&](const std::wstring& text) {
             if (text.find(L"\"status\":\"checking\"") != text.npos) checking = true;
@@ -104,7 +112,8 @@ template<class Options> void Verify(const std::filesystem::path& root, bool inAp
             result = app.Run();
             KillTimer(nullptr, timer); active = nullptr; activeLedger.reset();
         }
-        Check(result == 0 && checking && shown == 0 && closed == 1 && transport->calls == 1 && ledger->writes == 1,
+        std::cout<<"UPDATE lifecycle mode="<<(inApp?"in-app":"native")<<" run="<<result<<" checking="<<checking<<" shown="<<shown<<" closed="<<closed<<" transport="<<transport->calls.load()<<" writes="<<ledger->writes<<" automaticShown="<<automaticShown<<" delivered="<<delivered<<'\n';
+        Check(result == 0 && checking && shown == 0 && automaticShown == 1 && closed == 1 && transport->calls == 1 && ledger->writes == 1,
             "silent update lifecycle persists once and shuts down once");
         Check(!std::filesystem::exists(root / "never-write-production.json"), "verification uses only injected ledger");
         MSG quit{}; Check(!PeekMessageW(&quit, nullptr, WM_QUIT, WM_QUIT, PM_REMOVE), "composition consumes its own quit");

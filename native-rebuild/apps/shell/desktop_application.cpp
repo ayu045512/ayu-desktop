@@ -13,6 +13,8 @@
 #include "apps/shell/performance_session.h"
 #include "apps/shell/pomodoro_session.h"
 #include "apps/shell/countdown_session.h"
+#include "apps/shell/canvas_widgets_controller.h"
+#include "apps/shell/whats_new_session.h"
 #include "apps/shell/moments_session.h"
 #include "apps/shell/balanced_game_policy.h"
 #include "apps/shell/spectrum_session.h"
@@ -81,6 +83,17 @@ using namespace platform::windows;
 namespace {
 using lume::text::Utf8;
 using lume::text::Wide;
+std::string WhatsNewPath(const DesktopApplicationOptions& o){
+    if(o.verification||o.applicationSettings.preferencesPath.empty())return {};
+    return (std::filesystem::u8path(o.applicationSettings.preferencesPath).parent_path()/L"whats-new.json").u8string();
+}
+bool ExistingUserProfile(const DesktopApplicationOptions& o){
+    if(o.verification)return false;
+    LocalSettingsFileStore files;
+    for(const auto* path:{&o.applicationSettings.preferencesPath,&o.clockPreferencesPath,&o.dock.preferencesPath,&o.organizerPreferencesPath})
+        if(!path->empty()&&files.Exists(*path))return true;
+    return false;
+}
 std::wstring ChooseOrganizerArchive(HWND owner,const std::wstring& current, bool firstUse=false) {
     using Microsoft::WRL::ComPtr;
     ComPtr<IFileOpenDialog> dialog;
@@ -191,11 +204,16 @@ struct DesktopApplication::State {
         if(exiting)return;
         if(!permissionChecked&&!edition::DrawnGlass(true)&&materialPermission.Defer(request,thread,options.verification))return;
         if(request.target==NativeMaterialTarget::Note){
-            if(const auto message=notes.HandleMaterialSelection(request))Post(*message);
+            if(const auto message=notes.HandleMaterialSelection(request)){if(ReplySaved(*message))ClearExplicitMaterial("notes",nullptr);Post(*message);}
         } else if(request.target==NativeMaterialTarget::MusicDesktop){
-            if(const auto message=musicDesktop.HandleMaterialSelection(request))Post(*message);
+            if(const auto message=musicDesktop.HandleMaterialSelection(request)){if(ReplySaved(*message))ClearExplicitMaterial("music",nullptr);Post(*message);}
             // An added music widget answers for its own window; the page shows the first only.
-            else for(auto& extra:musicDesktopExtras)if(extra&&extra->HandleMaterialSelection(request))break;
+            else for(size_t i=0;i<musicDesktopExtras.size();++i)if(auto& extra=musicDesktopExtras[i]){
+                if(const auto reply=extra->HandleMaterialSelection(request)){
+                    if(ReplySaved(*reply)){glassSettings.SetBlurGlassScope(glass_scope::ForInstance(glass_scope::Music,static_cast<uint32_t>(i+1)),false);if(ready&&!exiting)Post(glassSettings.State());}
+                    break;
+                }
+            }
         }
         Wake();
     }
@@ -701,21 +719,31 @@ struct DesktopApplication::State {
                 Post(*notificationReply);updateNotifications.Wake();
             }
             else if(const auto toolsReply=dynamicIsland.HandleTools(message))Post(*toolsReply);
+            else if(HandleWhatsNew(message)){}
+            else if(const auto canvasReply=canvasWidgets.HandleMessage(message,window.Handle())){if(!canvasReply->empty())Post(*canvasReply);if(canvasWidgets.GameCoverSettingsActive())Post(glassSettings.State());}
             else if(const auto glassReply=glassSettings.Handle(message))Post(*glassReply);
             else if(const auto boardReply=todoBoard.Handle(message))Post(*boardReply);
             else if(const auto replies=NotesReply(message)) {
                 for(const auto& reply:*replies)Post(reply);
             }
             else if(const auto reply=musicDesktop.HandleMessage(std::wstring(message))) {
-                if(!reply->empty())Post(*reply);
+                if(!reply->empty()){
+                    if(ReplySaved(*reply)){
+                        const auto request=nlohmann::json::parse(message.begin(),message.end(),nullptr,false);
+                        if(request.is_object()&&request.value("action",std::string{})=="setMaterial")ClearExplicitMaterial("music",nullptr);
+                    }
+                    Post(*reply);
+                }
             }
             else if(BuiltInMusicEnabled())HandleBuiltInMusicMessage(message);
+            if(message.find(L"glass-settings")!=std::wstring_view::npos)canvasWidgets.SyncAppearance();
         });
         const MaterialSelectionHandler selectMaterial=[this](ui::PageCommand command,HWND source){Dispatch(command,false,source);};
         const NativeMaterialSelectionHandler selectNativeMaterial=[this](NativeMaterialRequest request){DispatchNativeMaterial(std::move(request));};
         notes.SetMaterialSelectionHandler(selectNativeMaterial);
         musicDesktop.SetMaterialSelectionHandler(selectNativeMaterial);
         calendar.SetMaterialSelectionHandler(selectMaterial);
+        clock.SetMaterialSelectionHandler(selectMaterial);
         calendar.SetOwner([this]{return window.Handle();});
         // Each widget has its own glass settings and corner radius; the page
         // edits those of the widget it shows.
@@ -737,14 +765,19 @@ struct DesktopApplication::State {
             // An organizer window that gets a scope of its own starts with the
             // organizer's settings, so nothing changes until it is tuned.
             organizer.SetGlassHandlers([this](uint32_t which){glassSettings.CopyScope(scope::Organizer,which);glassSettings.Flush();},changed);
+            canvasWidgets.SetGameCoverScopeHandler([this](uint32_t from,uint32_t to){if(from==0)glassSettings.ResetScope(to);else glassSettings.CopyIndependentScope(from,to);glassSettings.Flush();canvasWidgets.SyncAppearance();});
             glassSettings.SetResolver([this](uint32_t kind){
                 return kind==scope::Weather?weather.SelectedGlassScope():kind==scope::Performance?performance.SelectedGlassScope():
                     kind==scope::Almanac?almanac.SelectedGlassScope():kind==scope::Calendar?calendar.SelectedGlassScope():
                     kind==scope::Clock?clock.SelectedGlassScope():kind==scope::Pomodoro?pomodoro.SelectedGlassScope():
                     kind==scope::Countdown?countdown.SelectedGlassScope():kind==scope::Moments?moments.SelectedGlassScope():
-                    kind==scope::TodayTodo?todayTodo.SelectedGlassScope():kind==scope::Organizer?organizer.SelectedGlassScope():kind;
+                    kind==scope::TodayTodo?todayTodo.SelectedGlassScope():kind==scope::Organizer?organizer.SelectedGlassScope():
+                    kind==scope::CanvasGameCover?canvasWidgets.SelectedGameCoverGlassScope():kind;
             });
         }
+        glassSettings.SetThemeMaterialHandler([this](ThemeMaterial material){return ApplyGlobalMaterial(material);});
+        glassSettings.SetVariantHandler([this](std::string_view key,bool enabled){return ApplyBlurVariant(key,enabled);});
+        glassSettings.SetOutlineHandler([this]{edition::RefreshWindows();canvasWidgets.SyncAppearance();});
         clock.SetOwner([this]{return window.Handle();});
         performance.SetMaterialSelectionHandler(selectMaterial);
         pomodoro.SetMaterialSelectionHandler(selectMaterial);
@@ -1060,6 +1093,7 @@ struct DesktopApplication::State {
         lifecycle.Add({"spectrum",260,start(spectrum),stop(spectrum),[this]{return spectrum.Handle()!=nullptr;}});
         lifecycle.Add({"pomodoro",262,start(pomodoro),stop(pomodoro),[this]{return pomodoro.Handle()!=nullptr;}});
         lifecycle.Add({"countdown",264,start(countdown),stop(countdown),[this]{return countdown.Handle()!=nullptr;}});
+        lifecycle.Add({"canvas-widgets",265,start(canvasWidgets),stop(canvasWidgets),[this]{return canvasWidgets.Running();}});
         lifecycle.Add({"moments",266,start(moments),stop(moments),[this]{return moments.Handle()!=nullptr;}});
         lifecycle.Add({"almanac",240,start(almanac),stop(almanac),[this]{return almanac.Handle()!=nullptr;}});
         lifecycle.Add({"today-todo",230,start(todayTodo),stop(todayTodo),[this]{return todayTodo.Handle()!=nullptr;}});
@@ -1329,7 +1363,7 @@ struct DesktopApplication::State {
             Post(std::wstring(L"{\"version\":1,\"type\":\"navigate\",\"page\":\"applicationSettings\",\"section\":\"")+
                 section+L"\"}");return;
         }
-        const wchar_t* name=page==ManagerPage::TodayTodo?L"todayTodo":page==ManagerPage::Calendar?L"calendar":page==ManagerPage::Performance?L"performance":page==ManagerPage::Pomodoro?L"pomodoro":page==ManagerPage::Countdown?L"countdown":page==ManagerPage::Moments?L"moments":page==ManagerPage::Spectrum?L"spectrum":page==ManagerPage::Almanac?L"almanac":page==ManagerPage::Weather?L"weather":page==ManagerPage::Organizer?L"organizer":page==ManagerPage::Icons?L"icons":page==ManagerPage::Taskbar?L"taskbar":page==ManagerPage::MinimizeAnimation?L"minimize":page==ManagerPage::Music?L"music":page==ManagerPage::Dock?L"dock":L"clock";
+        const wchar_t* name=page==ManagerPage::CanvasRing?L"canvasRing":page==ManagerPage::CanvasSystem?L"canvasSystem":page==ManagerPage::CanvasSteam?L"canvasSteam":page==ManagerPage::CanvasContainer?L"canvasContainer":page==ManagerPage::CanvasGameCover?L"canvasGameCover":page==ManagerPage::TodayTodo?L"todayTodo":page==ManagerPage::Calendar?L"calendar":page==ManagerPage::Performance?L"performance":page==ManagerPage::Pomodoro?L"pomodoro":page==ManagerPage::Countdown?L"countdown":page==ManagerPage::Moments?L"moments":page==ManagerPage::Spectrum?L"spectrum":page==ManagerPage::Almanac?L"almanac":page==ManagerPage::Weather?L"weather":page==ManagerPage::Organizer?L"organizer":page==ManagerPage::Icons?L"icons":page==ManagerPage::Taskbar?L"taskbar":page==ManagerPage::MinimizeAnimation?L"minimize":page==ManagerPage::Music?L"music":page==ManagerPage::Dock?L"dock":L"clock";
         Post(std::wstring(L"{\"version\":1,\"type\":\"navigate\",\"page\":\"")+name+L"\"}");
     }
     void SetGamePreferences(const application_settings::Preferences& prefs) {
@@ -1342,9 +1376,7 @@ struct DesktopApplication::State {
         // Keep a manager visible on another screen usable. Only suspend a
         // covered manager, and wake it immediately on Alt+Tab.
         const HWND manager=window.Handle();
-        RECT bounds{},front{};
-        const bool covered=gamePolicy.InFront() && manager && IsWindowVisible(manager) &&
-            GetWindowRect(manager,&bounds) && GetWindowRect(state.foreground,&front) && window_layer::Covers(front,bounds);
+        const bool covered=ManagerGameCovered(managerCovered,gamePolicy.InFront(),manager,state);
         if(desiredGameIdle!=idle || managerCovered!=covered) {
             desiredGameIdle=idle;managerCovered=covered;Wake();
         }
@@ -1380,8 +1412,52 @@ struct DesktopApplication::State {
         musicLibraryCoordinator.SaveQueue(snapshot);
         for(const auto& state:musicBackground.Drain())Post(state);
     }
+    // Explicit theme selection uses each component's normal persistence path.
+    // Existing position, enabled flags, content and per-instance identity stay intact.
+    bool ApplyGlobalMaterial(ThemeMaterial material){
+        using C=ui::PageCommand;
+        const bool frosted=material==ThemeMaterial::Frosted||material==ThemeMaterial::Blur,acrylic=material==ThemeMaterial::Acrylic;
+        const auto choose=[&](C liquid,C frost,C acr){return acrylic?acr:frosted?frost:liquid;};
+        bool ok=true;
+        const auto checked=[&](const std::optional<std::wstring>& reply){
+            if(!reply){ok=false;return;}
+            const auto state=nlohmann::json::parse(*reply,nullptr,false);
+            if(!state.is_object()||!state.value("saved",false))ok=false;
+        };
+        const auto owner=window.Handle();
+        clock.ForEach([&](auto& s){checked(s.HandlePage(choose(C::ClockMaterialLiquid,C::ClockMaterialFrosted,C::ClockMaterialAcrylic),owner));});
+        calendar.ForEach([&](auto& s){checked(s.HandlePage(choose(C::CalendarLiquidGlass,C::CalendarFrostedGlass,C::CalendarAcrylic),owner));});
+        performance.ForEach([&](auto& s){checked(s.HandlePage(choose(C::PerformanceLiquidGlass,C::PerformanceFrostedGlass,C::PerformanceAcrylic)));});
+        pomodoro.ForEach([&](auto& s){checked(s.HandlePage(choose(C::PomodoroLiquidGlass,C::PomodoroFrostedGlass,C::PomodoroAcrylic)));});
+        countdown.ForEach([&](auto& s){checked(s.HandlePage(choose(C::CountdownLiquidGlass,C::CountdownFrostedGlass,C::CountdownAcrylic),owner));});
+        moments.ForEach([&](auto& s){checked(s.HandlePage(choose(C::MomentsLiquidGlass,C::MomentsFrostedGlass,C::MomentsAcrylic),owner));});
+        almanac.ForEach([&](auto& s){checked(s.HandlePage(choose(C::AlmanacLiquidGlass,C::AlmanacFrostedGlass,C::AlmanacAcrylic)));});
+        weather.ForEach([&](auto& s){checked(s.HandlePage(choose(C::WeatherLiquidGlass,C::WeatherFrostedGlass,C::WeatherAcrylic)));});
+        if(!todayTodo.ApplyThemeMaterial(choose(C::TodayTodoLiquidGlass,C::TodayTodoFrostedGlass,C::TodayTodoAcrylic)))ok=false;
+        if(!organizer.ApplyThemeMaterial(choose(C::OrganizerLiquidGlass,C::OrganizerFrostedGlass,C::OrganizerAcrylic)))ok=false;
+        if(options.radialVisible)checked(radial.HandlePage(choose(C::RadialLiquidGlass,C::RadialFrostedGlass,C::RadialAcrylic)));
+        checked(dock.HandlePage(choose(C::DockLiquidGlass,C::DockFrostedGlass,C::DockAcrylic)));
+        checked(dynamicIsland.HandlePage(choose(C::IslandMaterialLiquid,C::IslandMaterialFrosted,C::IslandMaterialAcrylic)));
+        if(!musicDesktop.ApplyThemeMaterial(frosted,acrylic))ok=false;
+        for(auto& extra:musicDesktopExtras)if(extra&&!extra->ApplyThemeMaterial(frosted,acrylic))ok=false;
+        if(!notes.ApplyThemeMaterial(frosted,acrylic))ok=false;
+        if(!options.applicationSettings.preferencesPath.empty()&&!canvasWidgets.SetAllMaterial(frosted,acrylic))ok=false;
+        edition::RefreshWindows();
+        if(ready&&!exiting)PostCurrentState();
+        return ok;
+    }
+    bool HandleWhatsNew(std::wstring_view raw){
+        if(raw.empty()||raw.size()>512)return false;
+        const auto message=nlohmann::json::parse(raw.begin(),raw.end(),nullptr,false);
+        if(!message.is_object()||!message.contains("scope")||!message["scope"].is_string()||message["scope"]!="whats-new")return false;
+        if(message.size()==4&&message.contains("version")&&message["version"].is_number_integer()&&message["version"]==1&&
+           message.contains("action")&&message["action"].is_string()&&message["action"]=="acknowledge"&&message.contains("release")&&message["release"].is_string())
+            whatsNew.Acknowledge(message["release"].get<std::string>());
+        return true;
+    }
     void PostCurrentState(){
         if(!ready||exiting)return;
+        if(visible)if(const auto update=whatsNew.Pending())Post(*update);
         Post(clock.State());
         Post(calendar.State());
         Post(performance.State());
@@ -1393,6 +1469,8 @@ struct DesktopApplication::State {
         Post(todayTodo.State());
         Post(weather.State());
         Post(organizer.State());
+        Post(canvasWidgets.State());
+        if(const auto settings=canvasWidgets.ActiveSettingsState())Post(*settings);
         if(options.radialVisible)Post(radial.State());
         Post(dock.State());
         Post(dynamicIsland.State());
@@ -1439,11 +1517,105 @@ struct DesktopApplication::State {
         case TrayAction::OpenUpdates:Open(ManagerPage::About);break;
         case TrayAction::Open:Open(ManagerPage::Home);break;}
     }
+    static std::string_view MaterialComponent(ui::PageCommand command){
+        using C=ui::PageCommand;
+        switch(command){
+        case C::ClockMaterialLiquid: case C::ClockMaterialFrosted: case C::ClockMaterialAcrylic: case C::ClockMaterialNone: return "clock";
+        case C::CalendarLiquidGlass: case C::CalendarFrostedGlass: case C::CalendarAcrylic: case C::CalendarMaterialNone: case C::CalendarSolid: return "calendar";
+        case C::PerformanceLiquidGlass: case C::PerformanceFrostedGlass: case C::PerformanceAcrylic: case C::PerformanceMaterialNone: return "performance";
+        case C::PomodoroLiquidGlass: case C::PomodoroFrostedGlass: case C::PomodoroAcrylic: case C::PomodoroMaterialNone: return "pomodoro";
+        case C::CountdownLiquidGlass: case C::CountdownFrostedGlass: case C::CountdownAcrylic: case C::CountdownMaterialNone: return "countdown";
+        case C::MomentsLiquidGlass: case C::MomentsFrostedGlass: case C::MomentsAcrylic: case C::MomentsMaterialNone: return "moments";
+        case C::AlmanacLiquidGlass: case C::AlmanacFrostedGlass: case C::AlmanacAcrylic: case C::AlmanacMaterialNone: return "almanac";
+        case C::WeatherLiquidGlass: case C::WeatherFrostedGlass: case C::WeatherAcrylic: case C::WeatherMaterialNone: return "weather";
+        case C::TodayTodoLiquidGlass: case C::TodayTodoFrostedGlass: case C::TodayTodoAcrylic: case C::TodayTodoMaterialNone: case C::TodayTodoSolid: return "todayTodo";
+        case C::OrganizerLiquidGlass: case C::OrganizerFrostedGlass: case C::OrganizerAcrylic: case C::OrganizerMaterialNone: return "organizer";
+        case C::RadialLiquidGlass: case C::RadialFrostedGlass: case C::RadialAcrylic: case C::RadialMaterialNone: return "radial";
+        case C::DockLiquidGlass: case C::DockFrostedGlass: case C::DockAcrylic: case C::DockNoMaterial: return "dock";
+        case C::IslandMaterialLiquid: case C::IslandMaterialFrosted: case C::IslandMaterialAcrylic: case C::IslandMaterialNone: return "dynamicIsland";
+        case C::CanvasRingLiquid: case C::CanvasRingFrosted: case C::CanvasRingAcrylic: case C::CanvasRingNone: return "canvasRing";
+        case C::CanvasSystemLiquid: case C::CanvasSystemFrosted: case C::CanvasSystemAcrylic: case C::CanvasSystemNone: return "canvasSystem";
+        case C::CanvasSteamLiquid: case C::CanvasSteamFrosted: case C::CanvasSteamAcrylic: case C::CanvasSteamNone: return "canvasSteam";
+        case C::CanvasContainerLiquid: case C::CanvasContainerFrosted: case C::CanvasContainerAcrylic: case C::CanvasContainerNone: return "canvasContainer";
+        case C::CanvasGameCoverLiquid: case C::CanvasGameCoverFrosted: case C::CanvasGameCoverAcrylic: case C::CanvasGameCoverNone: return "canvasGameCover";
+        default:return {};
+        }
+    }
+    static ui::PageCommand FrostedCommand(std::string_view key){
+        using C=ui::PageCommand;
+        if(key=="clock")return C::ClockMaterialFrosted;
+        if(key=="calendar")return C::CalendarFrostedGlass;
+        if(key=="performance")return C::PerformanceFrostedGlass;
+        if(key=="pomodoro")return C::PomodoroFrostedGlass;
+        if(key=="countdown")return C::CountdownFrostedGlass;
+        if(key=="moments")return C::MomentsFrostedGlass;
+        if(key=="almanac")return C::AlmanacFrostedGlass;
+        if(key=="weather")return C::WeatherFrostedGlass;
+        if(key=="todayTodo")return C::TodayTodoFrostedGlass;
+        if(key=="organizer")return C::OrganizerFrostedGlass;
+        if(key=="radial")return C::RadialFrostedGlass;
+        if(key=="dock")return C::DockFrostedGlass;
+        if(key=="dynamicIsland")return C::IslandMaterialFrosted;
+        if(key=="canvasRing")return C::CanvasRingFrosted;
+        if(key=="canvasSystem")return C::CanvasSystemFrosted;
+        if(key=="canvasSteam")return C::CanvasSteamFrosted;
+        if(key=="canvasContainer")return C::CanvasContainerFrosted;
+        if(key=="canvasGameCover")return C::CanvasGameCoverFrosted;
+        return C::Invalid;
+    }
+    static bool ReplySaved(const std::wstring& reply){
+        const auto result=nlohmann::json::parse(reply,nullptr,false);
+        return result.is_object()&&result.value("saved",false);
+    }
+    void ClearExplicitMaterial(std::string_view key,HWND source){
+        uint32_t exact=0;
+        if(source){
+            if(key=="clock")exact=clock.GlassScopeForWindow(source);
+            else if(key=="calendar")exact=calendar.GlassScopeForWindow(source);
+            else if(key=="performance")exact=performance.GlassScopeForWindow(source);
+            else if(key=="pomodoro")exact=pomodoro.GlassScopeForWindow(source);
+            else if(key=="countdown")exact=countdown.GlassScopeForWindow(source);
+            else if(key=="moments")exact=moments.GlassScopeForWindow(source);
+            else if(key=="almanac")exact=almanac.GlassScopeForWindow(source);
+            else if(key=="weather")exact=weather.GlassScopeForWindow(source);
+            else if(key=="todayTodo")exact=todayTodo.GlassScopeForWindow(source);
+        }
+        if(exact)glassSettings.SetBlurGlassScope(exact,false);
+        else glassSettings.SetBlurGlass(key,false);
+        canvasWidgets.SyncAppearance();
+        if(ready&&!exiting)Post(glassSettings.State());
+    }
+    void PostComponentReply(ui::PageCommand command,HWND source,const std::wstring& reply){
+        const auto key=MaterialComponent(command);
+        if(!key.empty()){
+            bool ok=ReplySaved(reply);
+            if(key.rfind("canvas",0)==0){
+                const auto result=nlohmann::json::parse(reply,nullptr,false);
+                if(result.is_object()&&result.contains("items")&&result["items"].is_array())
+                    for(const auto& item:result["items"])if(item.value("id",std::string{})==key)
+                        ok=item.value("error",std::string{"runtime"}).empty();
+            }
+            if(variantDispatch)variantSucceeded=ok;
+            else if(ok)ClearExplicitMaterial(key,source);
+        }
+        Post(reply);
+    }
+    bool ApplyBlurVariant(std::string_view key,bool enabled){
+        if(!enabled)return true;
+        if(key=="music"){const bool ok=musicDesktop.ApplyThemeMaterial(true,false);if(ok)Post(musicDesktop.State());return ok;}
+        if(key=="notes"){const bool ok=notes.ApplyThemeMaterial(true,false);if(ok)Post(notes.State());return ok;}
+        const auto command=FrostedCommand(key);
+        if(command==ui::PageCommand::Invalid)return false;
+        variantDispatch=true;variantSucceeded=false;
+        Dispatch(command,true);
+        variantDispatch=false;
+        return variantSucceeded;
+    }
     void Dispatch(ui::PageCommand command,bool permissionChecked=false,HWND source=nullptr){
         if(exiting)return;
         if(!permissionChecked&&!edition::DrawnGlass(true)&&materialPermission.Defer(command,source?source:window.Handle(),thread,options.verification,source))return;
         if(source&&(command==ui::PageCommand::TodayTodoLiquidGlass||command==ui::PageCommand::TodayTodoFrostedGlass||command==ui::PageCommand::TodayTodoAcrylic||command==ui::PageCommand::TodayTodoSolid||command==ui::PageCommand::TodayTodoMaterialNone)){
-            if(const auto message=todayTodo.HandleMaterialSelection(command,source)){Post(*message);Wake();}
+            if(const auto message=todayTodo.HandleMaterialSelection(command,source)){PostComponentReply(command,source,*message);Wake();}
             return;
         }
         if(command==ui::PageCommand::Ready){
@@ -1452,6 +1624,7 @@ struct DesktopApplication::State {
             if(!exiting)updateNotifications.RetryPresentation();
             return;
         }
+        if(const auto canvasState=canvasWidgets.HandlePage(command,window.Handle())){PostComponentReply(command,source,*canvasState);Wake();return;}
         if(IsOrganizerArchiveSettingsCommand(command)) {
             // Cancellation is a no-op; picker commands cannot supply an arbitrary browser-side path.
             if(!options.verification&&!organizerArchivePicking) {
@@ -1471,25 +1644,25 @@ struct DesktopApplication::State {
         }
         diagnosticOperations.Begin(command,[this]{return nlohmann::json::parse(taskbar.State()).value("revision",0ULL);});
         // The time widgets: the selected one answers the page, its pickers open over the manager.
-        if(const auto clockMessage=clock.HandlePage(command,source)){Post(*clockMessage);Wake();}
+        if(const auto clockMessage=clock.HandlePage(command,source)){PostComponentReply(command,source,*clockMessage);Wake();}
         else if(command==ui::PageCommand::PerformanceColor){performance.Selected().EditColor(window.Handle());Post(performance.State());Wake();}
         else if(command==ui::PageCommand::SpectrumColor){spectrum.Selected().EditColor(window.Handle());Post(spectrum.State());Wake();}
         else if(command==ui::PageCommand::PomodoroColor){pomodoro.Selected().EditColor(window.Handle());Post(pomodoro.State());Wake();}
-        else if(const auto pomodoroMessage=pomodoro.HandlePage(command,source)){Post(*pomodoroMessage);Wake();}
-        else if(const auto countdownMessage=countdown.HandlePage(command,source)){Post(*countdownMessage);Wake();}
-        else if(const auto momentsMessage=moments.HandlePage(command,source)){Post(*momentsMessage);Wake();}
+        else if(const auto pomodoroMessage=pomodoro.HandlePage(command,source)){PostComponentReply(command,source,*pomodoroMessage);Wake();}
+        else if(const auto countdownMessage=countdown.HandlePage(command,source)){PostComponentReply(command,source,*countdownMessage);Wake();}
+        else if(const auto momentsMessage=moments.HandlePage(command,source)){PostComponentReply(command,source,*momentsMessage);Wake();}
         else if(command==ui::PageCommand::TodayTodoColor){Post(todayTodo.EditColor(window.Handle()));Wake();}
-        else if(const auto message=calendar.HandlePage(command,source)){Post(*message);reminders.UpdateAppearance(Appearance());Wake();}
-        else if(const auto performanceMessage=performance.HandlePage(command,source)){Post(*performanceMessage);Wake();}
+        else if(const auto message=calendar.HandlePage(command,source)){PostComponentReply(command,source,*message);reminders.UpdateAppearance(Appearance());Wake();}
+        else if(const auto performanceMessage=performance.HandlePage(command,source)){PostComponentReply(command,source,*performanceMessage);Wake();}
         else if(const auto spectrumMessage=spectrum.HandlePage(command,source)){Post(*spectrumMessage);Wake();}
-        else if(const auto todayMessage=todayTodo.HandlePage(command)){Post(*todayMessage);Wake();}
-        else if(const auto almanacMessage=almanac.HandlePage(command,source)){Post(*almanacMessage);Wake();}
-        else if(const auto weatherMessage=weather.HandlePage(command,source)){Post(*weatherMessage);dynamicIsland.RefreshWeather();RefreshCalendarWeather();Wake();}
-        else if(const auto organizerMessage=organizer.HandlePage(command)){Post(*organizerMessage);Wake();}
-        else if(const auto radialMessage=RadialReply(command)){Post(*radialMessage);Wake();}
-        else if(const auto dockMessage=dock.HandlePage(command)){Post(*dockMessage);Wake();}
+        else if(const auto todayMessage=todayTodo.HandlePage(command)){PostComponentReply(command,source,*todayMessage);Wake();}
+        else if(const auto almanacMessage=almanac.HandlePage(command,source)){PostComponentReply(command,source,*almanacMessage);Wake();}
+        else if(const auto weatherMessage=weather.HandlePage(command,source)){PostComponentReply(command,source,*weatherMessage);dynamicIsland.RefreshWeather();RefreshCalendarWeather();Wake();}
+        else if(const auto organizerMessage=organizer.HandlePage(command)){PostComponentReply(command,source,*organizerMessage);Wake();}
+        else if(const auto radialMessage=RadialReply(command)){PostComponentReply(command,source,*radialMessage);Wake();}
+        else if(const auto dockMessage=dock.HandlePage(command)){PostComponentReply(command,source,*dockMessage);Wake();}
         else if(const auto islandMessage=dynamicIsland.HandlePage(command)){
-            Post(*islandMessage);
+            PostComponentReply(command,source,*islandMessage);
             if(command==ui::PageCommand::IslandEnable||command==ui::PageCommand::IslandDisable)updateNotifications.Wake();
             Wake();
         }
@@ -1500,6 +1673,7 @@ struct DesktopApplication::State {
         else if(const auto minimizePreferences=options.minimizeVisible?ui::MinimizePreferencesForPage(command,minimize.Preferences()):std::nullopt) {
             minimize.Apply(*minimizePreferences);Wake();
         }
+        canvasWidgets.EnsureLegacyVisuals();
     }
     int Run(){
         if(ran)return 1;
@@ -1516,7 +1690,7 @@ struct DesktopApplication::State {
             // Screen selection overlays can cover a full display. Keep visual
             // suppression disabled while resource balancing still runs.
             desktopLevel.Start(instance, false);
-        }
+        }else if(options.verificationLiveDesktopLayer)desktopLevel.Start(instance,false);
         lume::platform::windows::window_layer::observer=[](HWND window, auto kind, bool hidden){
             DWORD pid=0;const auto& state=lume::platform::windows::window_layer::context;
             GetWindowThreadProcessId(state.foreground,&pid);
@@ -1527,6 +1701,7 @@ struct DesktopApplication::State {
                 " visible="+std::to_string(IsWindowVisible(window)!=FALSE));
         };
         lifecycle.Restore();
+        canvasWidgets.EnsureLegacyVisuals();
         // Capture initial state only when the diagnostics feature is enabled.
         if constexpr(diagnostics::FeatureEnabled)for(const auto& snapshot:{clock.State(),calendar.State(),performance.State(),spectrum.State(),
             almanac.State(),todayTodo.State(),weather.State(),organizer.State(),dock.State(),desktopIcons.State(),
@@ -1538,7 +1713,8 @@ struct DesktopApplication::State {
         // Restack desktop widgets when Explorer replaces the desktop host after
         // they were shown (late desktop at boot, wallpaper WorkerW, Explorer restart).
         ApplicationTray tray;
-        const bool trayAvailable=!options.startupProbe&&tray.Create(instance,[this](TrayAction action){Tray(action);},
+        const bool verifyTraylessUpdate=options.verification&&options.verificationTraylessUpdateLoop&&options.startHidden&&options.applicationSettings.testPorts.updates;
+        const bool trayAvailable=!verifyTraylessUpdate&&!options.startupProbe&&tray.Create(instance,[this](TrayAction action){Tray(action);},
             {},
             diagnostics::FeatureEnabled?std::function<void()>([this]{ObserveNativeEffects();}):std::function<void()>{});
         diagnosticTray=trayAvailable?&tray:nullptr;
@@ -1569,7 +1745,7 @@ struct DesktopApplication::State {
             // Opening and drag summaries share the bounded diagnostic frame log.
             if(const auto directory=lume::platform::windows::diag::Directory();!directory.empty())
                 lume::platform::windows::ui_stall::SetLogPath((directory/L"launchpad-frames.log").wstring());
-            while((!exiting||awaitingQuit)&&!opening&&(options.startHidden||lifecycle.HasWork())&&trayAvailable){
+            while((!exiting||awaitingQuit)&&!opening&&(options.startHidden||lifecycle.HasWork())&&(trayAvailable||verifyTraylessUpdate)){
                 MSG message{};const int got=GetMessageW(&message,nullptr,0,0);
                 if(got<=0){exiting=true;awaitingQuit=false;break;}
                 if(message.message==lume::window_ids::ShellWakeMessage){DrainPendingWork();continue;}
@@ -1584,8 +1760,10 @@ struct DesktopApplication::State {
     }
     HINSTANCE instance;
     DesktopApplicationOptions options;
+    WhatsNewSession whatsNew{WhatsNewPath(options),ExistingUserProfile(options)};
     // Before every session: their windows attach with these settings.
     GlassSettingsSession glassSettings{options.glassSettingsPath};
+    bool variantDispatch=false,variantSucceeded=false;
     LocalSettingsFileStore files;
     diagnostics::Collector diagnostics;
     DiagnosticOperations diagnosticOperations{diagnostics};
@@ -1604,6 +1782,9 @@ struct DesktopApplication::State {
     WidgetInstances<AlmanacSession> almanac;
     WidgetInstances<WeatherSession> weather;
     OrganizerSession organizer;
+    CanvasWidgetsController canvasWidgets{instance,options.applicationSettings.preferencesPath,[this](const std::wstring& state){if(ready&&!exiting)Post(state);},
+        [this](std::string_view key){Open(key=="canvasRing"?ManagerPage::CanvasRing:key=="canvasSystem"?ManagerPage::CanvasSystem:key=="canvasSteam"?ManagerPage::CanvasSteam:key=="canvasGameCover"?ManagerPage::CanvasGameCover:ManagerPage::CanvasContainer);if(key=="canvasGameCover"&&ready&&!exiting)Post(glassSettings.State());},
+        !options.verification||options.verificationMountedCanvasRenderer,[this]{return glassSettings.CanvasRendererSnapshot();},!options.verification||options.verificationLegacyVisualMirror};
     bool organizerArchivePicking=false;
     RadialSession radial;
     DockSession dock;

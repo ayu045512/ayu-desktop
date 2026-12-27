@@ -1,3 +1,4 @@
+import {canvasCard,canvasIds} from "./canvas-components.js";
 import { escapeHTML as h, back, toggle } from "./dom.js";
 import { modules, widgets, localizedItem } from "./catalog.js";
 import { t } from "./localization.js";
@@ -17,7 +18,8 @@ export function searchBox(query = "") {
 }
 export function card(item, state, isWidget = false) {
   const display=localizedItem(item);
-  const supported = ["clock","calendar","performance","pomodoro","countdown","moments","spectrum","almanac","todayTodo","weather","organizer","icons","taskbar","minimize","radial","dock","dynamicIsland","music","notes"].includes(item.id);
+  if(canvasIds.includes(item.id))return canvasCard(display,state.canvasWidgets?.[item.id]);
+  const supported = ["clock","calendar","performance","pomodoro","countdown","moments","spectrum","almanac","todayTodo","weather","organizer","icons","taskbar","minimize","radial","dock","dynamicIsland","music","notes","globalMaterial"].includes(item.id);
   const preferences = item.id==='music'?state.musicDesktop:item.id==='notes'?state.notes:item.id==='taskbar'?taskbarDisplayedPreferences(state):state[item.id];
   const enabled = item.id==='organizer'?organizerDisplayedEnabled(state):supported && !!preferences?.enabled;
   const status = item.id === "clock" ? state.status : state[`${item.id}Status`];

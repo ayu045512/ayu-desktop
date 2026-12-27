@@ -1,7 +1,7 @@
-# 发布流程（1.0.0）
+# 发布流程（1.0.1）
 
-不要上传未经审查或测试的个人安装目录；从干净源码构建，使用新的输出路径。版本号 1.0.0，
-Release 标签建议 `v1.0.0`，每次公开发布应固定到唯一源码提交，不覆盖已公开同名标签或资产。
+不要上传未经审查或测试的个人安装目录；从干净源码构建，使用新的输出路径。版本号 1.0.1，
+Release 标签建议 `v1.0.1`，每次公开发布应固定到唯一源码提交，不覆盖已公开同名标签或资产。
 
 ## 发布门槛
 
@@ -31,7 +31,7 @@ $env:AYU_SIGNED_TASKBAR_SOURCE = (Resolve-Path build-artifacts/signed-taskbar).P
 ./edition/run_release_checks.ps1
 python edition/package.py build-artifacts/signed-output --sign
 if ($LASTEXITCODE -ne 0) { throw 'Signing or packaging failed' }
-./edition/test_install_paths.ps1 -Installer build-artifacts/signed-output/Ayu-Desktop-1.0.0-x64-Setup.exe
+./edition/test_install_paths.ps1 -Installer build-artifacts/signed-output/Ayu-Desktop-1.0.1-x64-Setup.exe
 ```
 
 先签名任务栏衍生二进制副本，并重新编译客户端，使其固定到签名后真实内容的摘要；不重新签名
@@ -44,10 +44,10 @@ if ($LASTEXITCODE -ne 0) { throw 'Signing or packaging failed' }
 
 ## GitHub Releases 资产
 
-- Ayu-Desktop-1.0.0-x64-Setup.exe（实际测试并核验签名的安装器）
-- Ayu-Desktop-1.0.0-source.zip（对应完整源码、第三方许可证、构建命令）
-- Ayu-Desktop-1.0.0-SHA256.txt
-- docs/RELEASE-1.0.0.md 内容作为发布说明，并如实注明测试范围、已知限制、签名状态。
+- Ayu-Desktop-1.0.1-x64-Setup.exe（实际测试并核验签名的安装器）
+- Ayu-Desktop-1.0.1-source.zip（对应完整源码、第三方许可证、构建命令）
+- Ayu-Desktop-1.0.1-SHA256.txt
+- docs/RELEASE-1.0.1.md 内容作为发布说明，并如实注明测试范围、已知限制、签名状态。
 
 先草稿、检查文件再正式发布。签名、源代码、文档及检查结果不匹配时不要发布。
 
@@ -58,6 +58,6 @@ if ($LASTEXITCODE -ne 0) { throw 'Signing or packaging failed' }
 
 ## 预发行更新版本识别
 
-软件显示版本保持 1.0.0。预发行标签使用 v1.0.0-preview.N（单调增加），本版 CurrentRelease 为 1.0.0.2，对应 v1.0.0-preview.2。正式标签 v1.0.0 排在同版本预发行之后；每次发行前更改对应内部构建标识，勿移动已发布标签。CI 运行 edition/test_rollback.ps1 验证回退。
+软件显示版本保持 1.0.1。预发行标签使用 v1.0.1-preview.N（单调增加），本版 CurrentRelease 为 1.0.1.5，对应 v1.0.1-preview.5。正式标签 v1.0.1 排在同版本预发行之后；每次发行前更改对应内部构建标识，勿移动已发布标签。CI 运行 edition/test_rollback.ps1 验证回退。
 
 每次 Release 上传完成后核对 GitHub API 的 digest: sha256 字段与本地 SHA256 一致。更新器仅信任本仓库的版本化安装器 URL 和允许的 HTTPS CDN 跳转，不使用账号凭据，不静默安装。

@@ -39,8 +39,14 @@ export const modules = [
     toggle: true,
     hidden: true, // Temporarily keep the feature and preferences, but omit its entry.
   },
+  {id:"globalMaterial",title:"全局材质主题",description:"统一材质预设与独立选中描边设置。",toggle:false},
 ];
 export const widgets = [
+  {id:"canvasRing",title:"环形应用选择器",description:"可自定义的环形应用快捷入口。"},
+  {id:"canvasSystem",title:"系统快捷组件",description:"自由选择三项系统功能。"},
+  {id:"canvasSteam",title:"游戏墙",description:"自动导入本地游戏文件夹和 Steam 游戏库。"},
+  {id:"canvasGameCover",title:"游戏展示卡",description:"单个 Steam 游戏封面，可添加多张。"},
+  {id:"canvasContainer",title:"灵动收纳盒",description:"文件夹映射和快捷方式收纳。"},
   {
     id: "clock",
     title: "时间",
@@ -91,6 +97,12 @@ export const widgets = [
 ];
 
 const englishItems = {
+  globalMaterial:["Global material themes","Manage material themes and independent selection outlines."],
+  canvasRing:["Ring app selector","Rotate a ring of configurable application shortcuts."],
+  canvasSystem:["System shortcuts","Choose three live system functions."],
+  canvasSteam:["Game wall","Arrange and launch locally installed games."],
+  canvasGameCover:["Game cover card","Show one Steam game cover per independent card."],
+  canvasContainer:["Dynamic storage box","Map a local folder or organize app and file shortcuts."],
   todayTodo:["Today’s tasks","Manage today’s tasks on your desktop: complete, edit or delete them."],
   taskbar: ["Taskbar appearance", "Transparent taskbar"],
   icons: ["Icon hiding", "Double-click the desktop to hide icons"],

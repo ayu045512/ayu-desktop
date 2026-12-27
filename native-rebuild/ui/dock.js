@@ -1,6 +1,6 @@
 import {escapeHTML as h,toggle} from './dom.js';
 import {settingsFrame,settingsGroup,syncSettingsControlBusy,settingsReset,validScreenNames,settingsScreenName,settingsScreenButtons,syncSettingsScreens} from './settings-frame.js';
-import {glassSettingsSection} from './glass-settings.js';
+import {glassSettingsSection,glassMaterialValue} from './glass-settings.js';
 import {t} from './localization.js';
 import {settingsRange,syncSettingsRange} from './settings-range.js';
 import {shortcutFromEvent,shortcutLabel,validRadialShortcut,virtualKey} from './radial.js';
@@ -8,7 +8,7 @@ import {shortcutFromEvent,shortcutLabel,validRadialShortcut,virtualKey} from './
 // The control center at the Dock's right end (protocol key "systemTray"), paired with dock::SystemTrayAvailable.
 const systemTrayAvailable=true;
 
-const materials=()=>[['liquid-glass',t('液态玻璃','Liquid glass')],['frosted-glass',t('磨砂玻璃','Frosted glass')],['acrylic',t('亚克力材质','Acrylic')],['none',t('无材质','No material')]];
+const materials=()=>[['liquid-glass',t('液态玻璃','Liquid glass')],['frosted-glass',t('磨砂玻璃','Frosted glass')],['blur-glass',t('毛玻璃','Blur glass')],['acrylic',t('亚克力材质','Acrylic')],['none',t('无材质','No material')]];
 export const dockAnimationDurationDefault=400;
 export const dockReflectionDefaults={reflectionRatio:50,reflectionTransparency:50};
 const dockDoubleTapBase=4096;
@@ -290,7 +290,7 @@ export function dockPage(state,tab='dock') {
     `<div class="setting-row">${rangeControl('dock-reflection-transparency',t('透明度比例','Transparency'),state.dock.reflectionTransparency??dockReflectionDefaults.reflectionTransparency,0,100,'%',reflectionDisabled)}</div>`,reflectionLabel):
     tab==='settings'?
     settingsGroup(`<div class="setting-row dock-material-row"><span class="setting-row__label" id="dock-material-label">${materialLabel}</span><div class="island-appearance__segments" id="dock-material" role="group" aria-labelledby="dock-material-label">${materials().map(([value,label])=>
-      `<button type="button" data-dock-material="${value}" aria-pressed="${state.dock.material===value}" ${disabled?'disabled':''}>${label}</button>`).join('')}</div></div>`,t('材质','Material'))+
+      `<button type="button" data-dock-material="${value}" aria-pressed="${glassMaterialValue('dock',state.dock.material)===value}" ${disabled?'disabled':''}>${label}</button>`).join('')}</div></div>`,t('材质','Material'))+
     glassSettingsSection('dock')+
     animationGroup(state.dock,disabled)+
     settingsGroup(`<div class="setting-row"><label>${launchpadLabel}</label>${toggle(launchpadEnabled,launchpadLabel,'dock-launchpad-enabled',disabled)}</div>`+
@@ -327,7 +327,7 @@ export function syncDockControls(root,state) {
     button.title=t('Dock栏美化','Dock');
   });
   root.querySelectorAll('[data-dock-material]').forEach(button=>{
-    button.setAttribute('aria-pressed',String(button.dataset.dockMaterial===state.dock.material));
+    button.setAttribute('aria-pressed',String(button.dataset.dockMaterial===glassMaterialValue('dock',state.dock.material)));
     syncSettingsControlBusy(button,disabled);
   });
   const style=root.querySelector('[data-dock-running-style]');

@@ -72,9 +72,73 @@ void Scenario(){
         const auto recovered=widget.Bounds();
         Check(recovered.x!=wanted.x&&recovered.y!=wanted.y&&SameGeometry(widget.PreferredBounds(),wanted),
               "missing display recovers a reachable window without losing its remembered position");
+        // Emulate a secondary display left of and above the primary,
+        // without touching the real display configuration. Its negative
+        // virtual-desktop location must survive an absent/reconnected display.
+        work={full.left-1280,full.top-720,full.left,full.top+80};
+        wanted=widget.PreferredBounds();wanted.x=work.left+140;wanted.y=work.top+120;
+        wanted.width=320;wanted.height=180;wanted.placed=true;
+        const auto secondary= wanted;
+        Check(widget.Configure(secondary)&&widget.Bounds().x==secondary.x&&widget.Bounds().y==secondary.y,
+              "simulated left/above secondary display supports negative desktop coordinates");
+        const auto commitsBefore=commits;
+        work=full;SendMessageW(widget.Handle(),WM_DISPLAYCHANGE,32,MAKELPARAM(full.right-full.left,full.bottom-full.top));
+        Check(SameGeometry(widget.PreferredBounds(),secondary)&&commits==commitsBefore,
+              "disconnecting simulated secondary display preserves preferred coordinates");
+        work={full.left-1280,full.top-720,full.left,full.top+80};
+        SendMessageW(widget.Handle(),WM_DISPLAYCHANGE,32,MAKELPARAM(1280,800));
+        Check(SameGeometry(widget.Bounds(),secondary)&&commits==commitsBefore,
+              "reconnected simulated secondary display restores saved position");
         widget.Stop();
+        work=full;
         wanted=lume::widget::Defaults(limits);wanted.enabled=true;
         Check(widget.Configure(wanted)&&widget.Start()&&widget.PreferredBounds().placed,"first placement records a stable fitted baseline");
+    }
+    // New canvas components are layered children of the verified desktop
+    // host. Exercise the real child placement/drag path with a synthetic
+    // virtual screen spanning negative and positive monitor coordinates.
+    {
+        const wchar_t klass[]=L"AyuMultiMonitorFixtureHost";
+        WNDCLASSW wc{};wc.hInstance=GetModuleHandleW(nullptr);wc.lpfnWndProc=DefWindowProcW;wc.lpszClassName=klass;
+        Check(RegisterClassW(&wc)!=0,"register fake virtual desktop host");
+        const RECT virtualBounds{-1280,-720,1920,1080};
+        const HWND host=CreateWindowExW(WS_EX_NOACTIVATE,klass,L"Private multi-screen fixture",
+            WS_POPUP|WS_VISIBLE|WS_CLIPCHILDREN,virtualBounds.left,virtualBounds.top,
+            virtualBounds.right-virtualBounds.left,virtualBounds.bottom-virtualBounds.top,
+            nullptr,nullptr,wc.hInstance,nullptr);
+        Check(host!=nullptr,"create private virtual desktop host");
+        auto mountedPorts=ports;mountedPorts.passiveMouse=true;
+        mountedPorts.desktopChildParent=[&]{return host;};
+        mountedPorts.menu=[](HWND,POINT,const lume::widget::Preferences&){return 0u;};
+        mountedPorts.dragBodyAt=[](float,float){return true;};
+        work={-1280,-720,0,80};
+        auto wanted=lume::widget::Defaults(limits);wanted.enabled=wanted.placed=true;
+        wanted.x=-1100;wanted.y=-560;wanted.width=320;wanted.height=180;
+        const auto priorCommits=commits;
+        NativeWidgetWindow mounted(wc.hInstance,L"Private mounted multi-screen",limits,mountedPorts);
+        const bool configured=mounted.Configure(wanted);const bool started=configured&&mounted.Start();
+        if(!started||GetParent(mounted.Handle())!=host){
+            RECT hostRect{};GetWindowRect(host,&hostRect);
+            std::fprintf(stderr,"MOUNT configured=%d started=%d last=%lu hostVisible=%d dpi=%u awarenessEqual=%d host=(%ld,%ld,%ld,%ld) passive=%d shelf=%d bottom=%d hasMenu=%d canDrop=%d\n",
+                configured,started,GetLastError(),IsWindowVisible(host),GetDpiForWindow(host),AreDpiAwarenessContextsEqual(GetThreadDpiAwarenessContext(),GetWindowDpiAwarenessContext(host)),
+                hostRect.left,hostRect.top,hostRect.right,hostRect.bottom,mountedPorts.passiveMouse,mountedPorts.shelf,mountedPorts.bottom,static_cast<bool>(mountedPorts.menu),mountedPorts.canDropFiles);
+        }
+        Check(started&&GetParent(mounted.Handle())==host,"mounted component on simulated secondary monitor");
+        auto b=mounted.Bounds();
+        Check(SameGeometry(b,wanted),"mounted component preserves negative screen coordinates");
+        RECT r{};GetWindowRect(mounted.Handle(),&r);
+        POINT origin{r.left,r.top};ScreenToClient(host,&origin);
+        Check(origin.x==180&&origin.y==160,"screen-to-host coordinate translation handles negative origin");
+        work={0,0,1920,1080};
+        SendMessageW(mounted.Handle(),WM_LBUTTONDOWN,MK_LBUTTON,MAKELPARAM(100,100));
+        SendMessageW(mounted.Handle(),WM_MOUSEMOVE,MK_LBUTTON,MAKELPARAM(1380,820));
+        SendMessageW(mounted.Handle(),WM_LBUTTONUP,0,MAKELPARAM(100,100));
+        b=mounted.Bounds();
+        Check(b.x==180&&b.y==160&&b.width==320&&b.height==180&&commits==priorCommits+1&&SameGeometry(saved,b),
+              "mounted drag crosses simulated screen boundary and saves once");
+        mounted.Stop();
+        Check(mounted.Configure(saved)&&mounted.Start()&&SameGeometry(mounted.Bounds(),saved),"mounted component restores cross-screen placement");
+        mounted.Stop();DestroyWindow(host);UnregisterClassW(klass,wc.hInstance);
     }
     CoUninitialize();
 }

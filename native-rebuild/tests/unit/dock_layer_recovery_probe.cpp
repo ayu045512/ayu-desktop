@@ -69,6 +69,7 @@ int main() {
                                 nullptr, nullptr, instance, nullptr);
     Check(host != nullptr, "create synthetic desktop host");
     CreateWindowExW(0, L"SHELLDLL_DefView", L"", WS_CHILD, 0, 0, 1, 1, host, nullptr, instance, nullptr);
+    lume::platform::windows::desktop_level::MarkFixtureDesktopHost(host);
     ShowWindow(host, SW_SHOWNOACTIVATE);
 
     HWND manager = CreateWindowExW(0, L"LumeOriginalPageWindow", L"Lume probe manager",

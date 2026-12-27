@@ -1555,10 +1555,10 @@ int main(int argc,char** argv){
         Expect(ghost&&IsWindowVisible(ghost)&&exported.empty()&&order().size()==6,"over the desktop the icon follows the pointer without a shell drag");
         SendMessageW(hwnd,WM_LBUTTONUP,0,MAKELPARAM(-40,-40));
         const auto afterGhost=order();
-        Expect(afterGhost.size()==5&&std::find(afterGhost.begin(),afterGhost.end(),ghostId)==afterGhost.end()&&
-            !FindWindowW(L"LumeOrganizerDragIcon",nullptr),"releasing over the desktop removes the icon and its ghost");
+        Expect(afterGhost==order()&&afterGhost.size()==6&&std::find(afterGhost.begin(),afterGhost.end(),ghostId)!=afterGhost.end()&&
+            !FindWindowW(L"LumeOrganizerDragIcon",nullptr),"releasing an unmanaged reference over the desktop preserves the icon and removes the ghost");
         overDesktop=false;
-        Expect(session.AddPaths({ghostPath}),"the second icon can be put back");
+        Expect(std::filesystem::exists(std::filesystem::u8path(ghostPath)),"unmanaged original remains untouched");
         layout=dragLayout();
 
         click(0,0);click(2,MK_SHIFT);
@@ -1611,7 +1611,7 @@ int main(int argc,char** argv){
         const auto expandedHeight=MulDiv(measured.bottom-measured.top,96,scaleDpi);
         auto layout=LayoutOrganizer(static_cast<float>(expandedWidth),static_cast<float>(expandedHeight),collection());
         Expect(std::abs(layout.cells[0].bounds.width-30.8f)<.01f&&layout.cells[0].bounds.height>=90&&
-               layout.filters.size()==5&&layout.viewport.y==118&&layout.cells[0].bounds.y==120,
+               layout.filters.size()==5&&layout.viewport.y==layout.filters.back().y+31&&layout.cells[0].bounds.y==layout.viewport.y+2,
             "70 percent icon cells use the scaled 44 DIP base with room for multiline names");
         Click(root,layout.cells[0].bounds);
         Expect(opened.empty(),"single click selects without opening the target");

@@ -51,6 +51,8 @@ public:
     void SetGlassHandlers(std::function<void(uint32_t scope)> inherit,std::function<void()> changed);
     // The glass scope of the window the settings page shows.
     uint32_t SelectedGlassScope()const;
+    // Global glass theme: every collection including disabled and merged tabs.
+    bool ApplyThemeMaterial(ui::PageCommand);
     std::optional<std::wstring> HandlePage(ui::PageCommand);
     std::optional<std::wstring> RenameFromPage(const ui::OrganizerRenamePageCommand&);
     std::wstring State()const;

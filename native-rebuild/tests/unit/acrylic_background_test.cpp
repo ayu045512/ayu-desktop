@@ -127,6 +127,71 @@ int main() {
             }
         }
     }
+    // Every supported liquid control affects actual compatibility pixels on
+    // both Windows versions, with both independent and global-theme optics.
+    struct LiquidField {const char* name;float LumeStudioSettings::*member;float low,high;};
+    const LiquidField fields[]{
+        {"edge thickness",&LumeStudioSettings::refThickness,1,70},{"edge dispersion",&LumeStudioSettings::refDispersion,0,50},
+        {"red tint",&LumeStudioSettings::tintRed,20,240},{"green tint",&LumeStudioSettings::tintGreen,20,240},{"blue tint",&LumeStudioSettings::tintBlue,20,240},
+        {"tint strength",&LumeStudioSettings::tintAlpha,.05f,.95f},{"material softness",&LumeStudioSettings::blurRadius,1,180},
+        {"light angle",&LumeStudioSettings::glareAngle,-90,90},{"highlight intensity",&LumeStudioSettings::glareFactor,0,120},
+        {"highlight range",&LumeStudioSettings::glareRange,0,100},{"highlight hardness",&LumeStudioSettings::glareHardness,0,100},
+        {"highlight concentration",&LumeStudioSettings::glareConvergence,0,100},{"opposite highlight",&LumeStudioSettings::glareOppositeFactor,0,100},
+        {"Fresnel intensity",&LumeStudioSettings::fresnelFactor,0,100},{"Fresnel range",&LumeStudioSettings::fresnelRange,0,100},
+        {"Fresnel hardness",&LumeStudioSettings::fresnelHardness,0,100},{"dark-edge intensity",&LumeStudioSettings::darkEdgeFactor,0,100},
+        {"dark-edge width",&LumeStudioSettings::darkEdgeWidth,0,10},{"dark-edge coverage",&LumeStudioSettings::darkEdgeRange,0,100},
+        {"dark-edge fade",&LumeStudioSettings::darkEdgeFade,0,100},{"dark-edge softness",&LumeStudioSettings::darkEdgeSoftness,0,5},
+        {"dark-edge light mix",&LumeStudioSettings::darkEdgeLighting,0,100},{"inner shadow intensity",&LumeStudioSettings::shadowFactor,0,100},
+        {"inner shadow spread",&LumeStudioSettings::shadowExpand,2,100},{"inner shadow X",&LumeStudioSettings::shadowX,-20,20},
+        {"inner shadow Y",&LumeStudioSettings::shadowY,-20,20},
+    };
+    const auto different=[&](const WidgetBitmap& a,const WidgetBitmap& b,const char* field){
+        size_t changed=0;
+        Check(a.pixels.size()==b.pixels.size()&&!a.pixels.empty(),"liquid optical A/B frames are drawable");
+        if(a.pixels.size()==b.pixels.size())for(size_t i=0;i<a.pixels.size();++i)if(a.pixels[i]!=b.pixels[i])++changed;
+        if(changed<4){std::cerr<<"No liquid A/B effect: "<<field<<" ("<<changed<<" pixels)\n";passed=false;}
+        for(const auto pixel:b.pixels){const auto alpha=pixel>>24;if(((pixel>>16)&255)>alpha||((pixel>>8)&255)>alpha||(pixel&255)>alpha){Check(false,"liquid A/B remains premultiplied");break;}}
+    };
+    for(bool compat:{true,false})for(bool global:{false,true}){
+        lume::edition::compat=compat;lume::edition::Pane(window,false,false);
+        auto base=LumeStudioSettingsDefaults;base.tintRed=92;base.tintGreen=138;base.tintBlue=180;base.tintAlpha=global?.84f:.35f;
+        base.themeTintEnabled=global?1u:0u;base.themeOpacity=.48f;
+        for(const auto& field:fields){
+            auto a=base,b=base;a.*field.member=field.low;b.*field.member=field.high;
+            SetCompatibleStudio(instance,&a);const auto first=paint();
+            SetCompatibleStudio(instance,&b);const auto second=paint();
+            different(first,second,field.name);
+            Check(sample(second,0,0)==0,"liquid optical changes preserve transparent corners");
+        }
+        auto soft=base;soft.blurEdge=0;SetCompatibleStudio(instance,&soft);const auto sharp=paint();
+        soft.blurEdge=1;SetCompatibleStudio(instance,&soft);different(sharp,paint(),"edge softening toggle");
+        auto unavailable=base;unavailable.refDistance=.2f;unavailable.refFactor=4.f;
+        SetCompatibleStudio(instance,&base);const auto original=paint();
+        SetCompatibleStudio(instance,&unavailable);Check(paint().pixels==original.pixels,"unavailable true backdrop gap/refraction never fake an effect");
+    }
+    Check(AcrylicWallpaperRequestsForTest()==beforeRequests&&!GetModuleHandleW(L"AyuGlass.dll"),"all adjustable optical profiles use no desktop or wallpaper capture");
+    // The new blur glass uses the same live compositor without capture but
+    // has an independent diffuse tint, opacity and softness. Old frosted
+    // settings remain unchanged when switching between the two.
+    lume::edition::Pane(window,false,true);
+    frostStyle.blurGlassEnabled=0;
+    SetCompatibleStudio(instance,&frostStyle);
+    const auto originalFrost=paint();
+    auto blurStyle=frostStyle;blurStyle.blurGlassEnabled=1;blurStyle.blurGlassOpacity=.52f;
+    blurStyle.blurGlassRed=190.f;blurStyle.blurGlassGreen=205.f;blurStyle.blurGlassBlue=234.f;
+    blurStyle.blurGlassSoftness=90.f;
+    SetCompatibleStudio(instance,&blurStyle);
+    const auto diffuse=paint();
+    Check(diffuse.pixels!=originalFrost.pixels&&sample(diffuse,32,32)>>24>=130&&sample(diffuse,0,0)==0,
+        "new diffuse blur glass is not the old frost alias, with actual independent alpha");
+    blurStyle.blurGlassSoftness=5.f;SetCompatibleStudio(instance,&blurStyle);
+    Check(paint().pixels!=diffuse.pixels,"new diffuse softness modifies actual material pixels");
+    const auto blurPreview=RenderTransparentFrostedPreview(instance,64,64,32);
+    Check(blurPreview.pixels!=originalFrost.pixels&&AcrylicWallpaperRequestsForTest()==beforeRequests&&!GetModuleHandleW(L"AyuGlass.dll"),
+          "both diffuse variant and preview render without wallpaper or screen capture");
+    SetCompatibleStudio(instance,&frostStyle);
+    Check(paint().pixels==originalFrost.pixels,"switching back restores old frosted exactly");
+    lume::edition::Pane(window,true,false);
     const auto smooth=paint();
     settings.blur=1;SetAcrylicSettings(instance,&settings);
     Check(paint().pixels!=smooth.pixels,"texture softness still changes the synthetic grain");

@@ -1,4 +1,5 @@
 #include "apps/shell/organizer_session.h"
+#include "apps/shell/canvas_folder_location.h"
 #include "platform/windows/organizer/desktop_archive.h"
 #include "core/organizer/organizer_restore_reference.h"
 #include "platform/windows/widget_ui/ui_font.h"
@@ -110,12 +111,13 @@ std::string CreateUuid(){
     const std::wstring value(text);
     return OrganizerUtf8(std::wstring_view(value).substr(1,value.size()-2));
 }
-// The organizer holds desktop icons: it stays above every other widget (and
-// below the Dock), so a clicked clock or player never covers its icons.
+// Keep the organizer's native shelf/focus and file-drop behavior. Its normal
+// host may opt into explicit renderer component order; by default the shelf
+// still sits above the ordinary widgets and below the protected Dock.
 WidgetWindowPorts Shelf(WidgetWindowPorts ports,std::function<float(float,float)> radius,
     std::function<std::optional<WidgetRect>(float,float)> reveal,std::function<void(bool)> visibility){
     ports.contentVisibilityChanged=std::move(visibility);
-    ports.shelf=true;ports.glassScope=lume::platform::windows::glass_scope::Organizer;ports.cornerRadius=std::move(radius);ports.revealBounds=std::move(reveal);return ports;
+    ports.shelf=true;ports.adjustableOrganizer=true;ports.glassScope=lume::platform::windows::glass_scope::Organizer;ports.cornerRadius=std::move(radius);ports.revealBounds=std::move(reveal);return ports;
 }
 }
 std::vector<std::wstring> detail::OrganizerIconPathsForViewport(const organizer::Collection& collection,
@@ -165,7 +167,8 @@ struct OrganizerSession::Impl {
                     lastMotionTick=now;
                     const auto layout=LayoutOrganizer(w,h,*c,view);
                     const auto& frame=motion.Update(*c,layout,pointer,
-                        interaction.Dragged(),dragPrimary,dragOffset,dt,reducedMotion,externalDrop,externalCount);
+                        interaction.Dragged(),dragPrimary,dragOffset,dt,reducedMotion,externalDrop,externalCount,
+                        glass_scope::ForInstance(glass_scope::Organizer,static_cast<uint32_t>(Host()?Host()->glassSlot:0)));
                     auto paintFrame=frame;paintFrame.marquee=marquee;
                     missingIcons=false;
                     DrawOrganizer(canvas,w,h,*c,hover,[this](const auto& item){
@@ -1155,7 +1158,9 @@ struct OrganizerSession::Impl {
             const bool canDelete=!std::any_of(paths.begin(),paths.end(),IsManagedShellLocationShortcut)&&
                 owner.desktopSource.CanRecycle(paths,true);
             const auto choices=collection->filterGroups;
+            const auto itemFolder=!removalOnly&&paths.size()==1&&!IsManagedShellLocationShortcut(paths.front())?canvas_location::ItemFolder(std::filesystem::u8path(paths.front())):std::filesystem::path{};
             HMENU actions=CreatePopupMenu();if(!actions)return;
+            if(!itemFolder.empty())AppendMenuW(actions,MF_STRING,6,L"\u6253\u5f00\u6240\u5728\u6587\u4ef6\u5939");
             if(!removalOnly&&paths.size()==1)AppendMenuW(actions,MF_STRING,1,L"打开");
             if(!removalOnly){
                 if(std::all_of(paths.begin(),paths.end(),[](const auto& text){return archive::Link(std::filesystem::u8path(text));}))
@@ -1179,6 +1184,7 @@ struct OrganizerSession::Impl {
             const auto choice=TrackPopupMenuEx(actions,TPM_RETURNCMD|TPM_RIGHTBUTTON,point.x,point.y,window.Handle(),nullptr);
             menu=false;DestroyMenu(actions);
             if(!choice||owner.stopped||stopping||owner.applying||ContentId()!=content||SelectedPaths()!=paths)return;
+            if(choice==6&&!itemFolder.empty()){canvas_location::Open(window.Handle(),itemFolder);return;}
             if(choice==5){owner.DropLinks(window.Handle(),content,paths);return;}
             if(choice>=10&&static_cast<std::size_t>(choice-10)<=choices.size()){
                 if(Collection()&&Collection()->filterGroups==choices){
@@ -1745,7 +1751,7 @@ struct OrganizerSession::Impl {
                         const auto sourceContent=ContentId();
                         PrepareExportImage();
                         CancelDrag();hover.reset();
-                        owner.exportDropCollection.reset();owner.exporting=true;
+                        owner.exportDropCollection.reset();owner.exporting=true;owner.exportEndedOnDesktop=false;
                         const bool removed=owner.drag(hwnd,paths);
                         owner.exporting=false;
                         const bool returned=owner.exportDropCollection==sourceContent;
@@ -1754,7 +1760,10 @@ struct OrganizerSession::Impl {
                         // Returning to the source is accepted as a duplicate by
                         // the receiver; it must not delete the original reference.
                         // A hover may have switched tabs while Shell held the drag.
-                        if(removed&&!returned&&!owner.stopped&&!stopping)RemoveIds(ids,sourceContent);
+                        if(removed&&!returned&&!owner.stopped&&!stopping){
+                            if(owner.exportEndedOnDesktop)owner.RestoreSelectedToDesktop(hwnd,sourceContent,ids);
+                            else RemoveIds(ids,sourceContent);
+                        }
                         return 0;
                     }
                     HideRemoveGhost();
@@ -1787,7 +1796,11 @@ struct OrganizerSession::Impl {
                     AssignFilter(ids,FilterId(hit.index));return 0;
                 }
                 if(interaction.Dragging()&&RemoveGhostShown()){
-                    const auto ids=interaction.Dragged();CancelDrag();RemoveIds(ids);lastClick=0;return 0;
+                    const auto ids=interaction.Dragged();const auto content=ContentId();
+                    POINT screen{GET_X_LPARAM(l),GET_Y_LPARAM(l)};ClientToScreen(hwnd,&screen);
+                    CancelDrag();
+                    if(owner.overDesktop(screen))owner.RestoreSelectedToDesktop(hwnd,content,ids);
+                    lastClick=0;return 0;
                 }
                 if(interaction.Dragging()){
                     pointer=ClientPoint(hwnd,l);PreviewDrag(*pointer);CommitDrag(InViewport(*pointer));lastClick=0;return 0;
@@ -1982,8 +1995,9 @@ struct OrganizerSession::Impl {
             (void)hwnd;
             return OpenDesktopApplication(target);
         };
-        if(!this->drag)this->drag=[](HWND hwnd,const std::vector<std::wstring>& paths){
+        if(!this->drag)this->drag=[this](HWND hwnd,const std::vector<std::wstring>& paths){
             const auto result=DragPathsOutToDesktop(hwnd,paths);
+            exportEndedOnDesktop=result.desktop;
             return result.desktop||result.organizer;
         };
         if(!this->shellContextMenu){
@@ -2608,6 +2622,117 @@ struct OrganizerSession::Impl {
         if(!ok)Apply([&](auto& data){data=previous;});
         Publish(!ok);return ok;
     }
+    // A drop onto the desktop is a restore, not merely "remove reference".
+    // Leave ordinary external references intact; only organizer-managed payloads
+    // may be moved, and a desktop path that already exists needs no file move.
+    void RestoreSelectedToDesktop(HWND hwnd,const std::string& content,const std::vector<std::string>& ids){
+        const auto report=[&](const std::wstring& details){
+            error="archive";Publish(true);
+            // Test sessions use private fixture roots and receive the error via
+            // Notify. On the actual desktop show only unsuccessful items.
+            if(automaticDesktop&&desktopArchiveRoots.empty()&&IsWindow(hwnd))
+                MessageBoxW(hwnd,details.c_str(),L"拖出收纳篮",MB_OK|MB_ICONWARNING);
+        };
+        if(stopped)return;
+        if(applying){report(L"正在处理其他收纳项目，请稍后再试。");return;}
+        const auto* c=organizer::Find(state,content);
+        if(!c||ids.empty())return;
+        const auto plan=ArchivePlan();
+        std::vector<std::string> paths;
+        for(const auto& i:c->items)if(std::find(ids.begin(),ids.end(),i.id)!=ids.end())paths.push_back(i.path);
+        Changes changes,physical;
+        std::vector<archive::Row> done;
+        std::vector<std::wstring> details;
+        size_t failures=0;
+        const auto skip=[&](const std::filesystem::path& file,const std::wstring& reason){
+            ++failures;if(details.size()<8)details.push_back(file.filename().wstring()+L"： "+reason);
+        };
+        const auto fileIndex=[](const std::wstring& value){
+            const auto last=value.rfind(L'-');
+            if(last==std::wstring::npos||!last)return std::wstring{};
+            const auto second=value.rfind(L'-',last-1);
+            return second==std::wstring::npos?std::wstring{}:value.substr(0,second);
+        };
+        done.reserve(paths.size());
+        applying=true;
+        try{
+            for(const auto& value:paths){
+                const auto from=std::filesystem::u8path(value);
+                const auto key=PathKey(value);
+                const auto duplicate=std::any_of(changes.begin(),changes.end(),[&](const auto& p){return PathKey(p.first)==key;});
+                if(duplicate)continue;
+                if(archive::Same(from.parent_path(),plan.desk)||plan.Public(from)){
+                    if(archive::Identity(from).empty()){skip(from,L"无法读取桌面原文件");continue;}
+                    changes.emplace(value,value);continue;
+                }
+                if(!plan.Safe()||!archive::Recognized(plan.base)||!plan.StoragePath(from.parent_path())||
+                   !archive::SafeDirectoryChain(from.parent_path())||
+                   (!archive::Same(from.parent_path().parent_path(),plan.base)&&
+                    (!archive::Structural(from.parent_path())||!archive::Structural(from.parent_path().parent_path())))||
+                   archive::Same(from.filename(),std::filesystem::path(archive::StructureMarker))){
+                    skip(from,L"不是受管收纳文件，原文件和引用均保留");continue;
+                }
+                archive::Row row{plan.desk/from.filename(),from,archive::Identity(from)};
+                if(row.id.empty()){skip(from,L"文件不存在或无法安全读取");continue;}
+                if(!archive::Missing(row.original)){skip(from,L"桌面已有同名项目或无法访问，未覆盖");continue;}
+                const auto destKey=PathKey(row.original.u8string());
+                bool claimed=false;
+                for(const auto& box:state.collections)for(const auto& i:box.items)
+                    if(PathKey(i.path)==destKey)claimed=true;
+                if(claimed){skip(from,L"桌面已有同名收纳引用，未覆盖");continue;}
+                // A user explicitly dragging a tracked file out of a controlled
+                // archive bucket may restore even manually imported payloads
+                // that predate receipts. Register that exact identity first.
+                if(!plan.Receipt(row,false)&&!plan.Receipt(row,true)){
+                    skip(from,L"无法验证或登记还原记录");continue;
+                }
+                SetLastError(ERROR_SUCCESS);
+                if(!plan.Move(row,true)){
+                    if(GetLastError()==ERROR_PARTIAL_COPY)skip(from,L"移动未完全完成，请检查原位置、桌面或 AyuArchiveRecovery 恢复目录");
+                    else skip(from,L"无法安全移动，可能被占用，权限不足或目标已存在");
+                    continue;
+                }
+                // Cross-volume Move updates row.id while the copied destination
+                // is locked and verified; do not replace it with an unrelated
+                // object that appeared at the destination after the move.
+                const auto current=archive::Identity(row.original);
+                const bool sameVolume=archive::Same(from.root_path(),row.original.root_path());
+                if(current.empty()||(sameVolume?fileIndex(current)!=fileIndex(row.id):current!=row.id)){
+                    skip(from,L"移动后文件身份变化，未进行任何覆盖或删除，请检查桌面");continue;
+                }
+                row.id=current;done.push_back(row);
+                changes.emplace(value,row.original.u8string());physical.emplace(value,row.original.u8string());
+            }
+        }catch(...){skip(plan.desk,L"无法安全完成全部移动，请检查原位置和桌面");}
+        applying=false;
+        bool saved=false;
+        if(!changes.empty()){
+            for(const auto& change:changes){autoPending.erase(PathKey(change.first));autoPending.erase(PathKey(change.second));}
+            saved=Follow(changes,true,[&]{return physical.empty()||!moved||moved(physical);});
+        }
+        if(!saved){
+            // Never overwrite a file that arrived while the drop was in progress.
+            for(auto it=done.rbegin();it!=done.rend();++it){
+                bool reverted=false;try{reverted=plan.Move(*it,false);}catch(...){}
+                skip(it->stored,reverted?L"保存设置失败，文件已恢复到收纳目录":
+                    L"保存设置失败且无法安全撤销，请检查桌面和收纳目录");
+            }
+            for(const auto& change:changes)if(change.first==change.second)
+                skip(std::filesystem::u8path(change.first),L"保存设置失败，桌面原文件及引用保留");
+        }
+        if(saved&&!physical.empty()){
+            constexpr UINT flags=SHCNF_PATHW|SHCNF_FLUSHNOWAIT;
+            SHChangeNotify(SHCNE_UPDATEDIR,flags,plan.desk.c_str(),nullptr);
+            for(const auto& row:done)SHChangeNotify(SHCNE_UPDATEDIR,flags,row.stored.parent_path().c_str(),nullptr);
+        }
+        desktopSource.Refresh();
+        if(failures){
+            std::wstring message=L"以下项目未能完成还原：\n\n";
+            for(const auto& detail:details)message+=detail+L"\n";
+            if(failures>details.size())message+=L"另有 "+std::to_wstring(failures-details.size())+L" 项未完成。";
+            report(message);
+        }
+    }
     bool DropLinks(HWND hwnd,const std::string& collectionId,const std::vector<std::string>& paths,unsigned filter=0){
         if((!automaticDesktop&&state.archiveRoot.empty())||exporting)return AddPaths(collectionId,paths);
         if(applying||stopped)return false;
@@ -2977,7 +3102,7 @@ struct OrganizerSession::Impl {
     HINSTANCE instance;std::string path,error;Notify notify;std::function<void()> openSettings;OpenTarget open;DragTargets drag;ShellContextMenu shellContextMenu;MaterialSelectionHandler materialSelection;
     LocalSettingsFileStore localFiles;organizer::Store store;organizer::LoadedState loaded;organizer::State state;
     std::map<std::string,std::unique_ptr<Entry>> entries;bool stopped=false,applying=false,ownsShellContextMenuHost=false;
-    bool exporting=false;std::optional<std::string> exportDropCollection;
+    bool exporting=false,exportEndedOnDesktop=false;std::optional<std::string> exportDropCollection;
     std::vector<std::unique_ptr<Entry>> retired;
     struct PendingMerge{std::string source,target;bool tabOnly=false;};
     std::optional<PendingMerge> pendingMerge;
@@ -3178,6 +3303,22 @@ void OrganizerSession::SetGlassHandlers(std::function<void(uint32_t)> inherit,st
     impl_->glassInherit=std::move(inherit);impl_->glassChanged=std::move(changed);
 }
 uint32_t OrganizerSession::SelectedGlassScope()const{return impl_->SelectedGlassScope();}
+bool OrganizerSession::ApplyThemeMaterial(ui::PageCommand command){
+    using Command=ui::PageCommand;
+    if(command!=Command::OrganizerLiquidGlass&&command!=Command::OrganizerFrostedGlass&&
+       command!=Command::OrganizerAcrylic)return false;
+    // All hosts, retained tabs and disabled collections; never change group
+    // topology, active tab, enabled state, archive paths or item references.
+    const bool saved=impl_->Apply([&](auto& s){
+        for(auto& c:s.collections){
+            c.acrylic=command==Command::OrganizerAcrylic;
+            c.frosted=command==Command::OrganizerFrostedGlass;
+            c.transparent=false;
+        }
+    });
+    if(saved&&impl_->glassChanged)impl_->glassChanged();
+    return saved;
+}
 std::optional<std::wstring> OrganizerSession::HandlePage(ui::PageCommand c){return impl_->HandlePage(c);}
 std::optional<std::wstring> OrganizerSession::RenameFromPage(const ui::OrganizerRenamePageCommand& command){
     return impl_->RenameFromPage(command);

@@ -1,5 +1,6 @@
 // Integration tests drive only windows created on this test's own UI thread.
 // No production test hooks, user preferences, or desktop-wide input injection.
+#include "apps/shell/clock_session.h"
 #include "core/clock/clock_controller.h"
 #include "core/settings/json_settings_codec.h"
 #include "core/settings/settings_store.h"
@@ -7,6 +8,7 @@
 #include "platform/windows/clock_runtime.h"
 #include "platform/windows/local_settings_file_store.h"
 #include "platform/windows/lume_window_ids.h"
+#include "platform/windows/widget_ui/LumeWidgetMenu.h"
 #include "platform/windows/widget_ui/resource.h"
 #include <windows.h>
 #include <algorithm>
@@ -95,23 +97,20 @@ struct PopupDriver {
 };
 PopupDriver* activePopup=nullptr;
 UINT PopupCommand(const PopupDriver& popup) {
-    if(popup.rootRow==0)return 15u+static_cast<UINT>(popup.childRow);
-    if(popup.rootRow==1)return popup.scrollSizeToEnd?IDM_LUME_WIDGET_SIZE_FIRST+25:IDM_LUME_WIDGET_SIZE_FIRST+static_cast<UINT>(popup.childRow);
-    if(popup.rootRow==2)return popup.childRow==3?IDM_LUME_WIDGET_CENTER:
-        popup.childRow==4?IDM_LUME_WIDGET_CENTER_HORIZONTAL:IDM_LUME_WIDGET_POSITION;
-    if(popup.rootRow==4)return IDM_LUME_WIDGET_COLOR;
+    if(popup.rootRow==0)return static_cast<UINT>(15+popup.childRow+(popup.childRow>=3?2:0));
+    if(popup.rootRow==9)return LumeWidgetMenu::CreateCommand;
     if(popup.rootRow==5)return 11;
     if(popup.rootRow==6)return IDM_LUME_WIDGET_LOCK;
     if(popup.rootRow==8)return IDM_CLOSESKIN;
     return 0;
 }
 UINT RootIndex(const PopupDriver& popup) {
-    // HOME selects the first action; DOWN skips separators in the real menu.
-    switch(popup.rootRow){case 0:return 0;case 1:return 2;case 2:return 3;case 4:return 4;case 5:return 5;case 6:return 6;case 8:return 7;default:return 99;}
+    // Current visible actions: new clock, time style, material, settings,
+    // lock, close. HOME selects new clock; DOWN skips separators.
+    switch(popup.rootRow){case 9:return 0;case 0:return 1;case 5:return 3;case 6:return 4;case 8:return 5;default:return 99;}
 }
 UINT ChildIndex(const PopupDriver& popup) {
-    if(popup.rootRow==2)return popup.childRow==3?2:popup.childRow==4?3:static_cast<UINT>(popup.childRow);
-    return popup.scrollSizeToEnd?25:static_cast<UINT>(popup.childRow);
+    return static_cast<UINT>(popup.childRow);
 }
 void CALLBACK DrivePopup(HWND,UINT,UINT_PTR timer,DWORD) {
     if(!activePopup)return;
@@ -128,7 +127,7 @@ void CALLBACK DrivePopup(HWND,UINT,UINT_PTR timer,DWORD) {
         if(p.cancelMenu){PostMenuKey(p.root,VK_ESCAPE);p.selectionPosted=true;p.stage=4;return;}
         p.command=PopupCommand(p);if(!p.command||RootIndex(p)==99){
             p.timedOut=true;KillTimer(nullptr,timer);CloseMenus(Clock());return;}
-        p.rootMovesRemaining=RootIndex(p);p.submenuPending=p.rootRow==0||p.rootRow==1||p.rootRow==2;
+        p.rootMovesRemaining=RootIndex(p);p.submenuPending=p.rootRow==0;
         PostMenuKey(p.root,VK_HOME);p.selectionPosted=true;return;
     } else if(p.stage==1) {
         if(p.rootMovesRemaining){PostMenuKey(p.root,VK_DOWN);--p.rootMovesRemaining;return;}
@@ -204,6 +203,26 @@ void Menu(PopupDriver action) {
 std::filesystem::path Executable() {
     wchar_t name[32768]{};Check(GetModuleFileNameW(nullptr,name,32768)!=0,"resolve test executable");return name;
 }
+void SettingsEditor(shell::ClockSession& session,PopupDriver action){
+    Check(action.color!=action.position,"choose exactly one settings editor");
+    action.stage=3;action.selectionPosted=true;action.deadline=GetTickCount64()+5000;activePopup=&action;
+    const auto timer=SetTimer(nullptr,0,25,DrivePopup);Check(timer!=0,"create bounded settings editor driver");
+    const auto state=session.HandlePage(action.color?ui::PageCommand::ClockColor:ui::PageCommand::ClockPosition,Clock());
+    const auto deadline=GetTickCount64()+5500;
+    while(!action.completed&&!action.timedOut&&GetTickCount64()<deadline){MSG message{};
+        if(PeekMessageW(&message,nullptr,0,0,PM_REMOVE)){if(message.message==WM_QUIT){PostQuitMessage(static_cast<int>(message.wParam));break;}
+            TranslateMessage(&message);DispatchMessageW(&message);}else Sleep(1);}
+    KillTimer(nullptr,timer);activePopup=nullptr;
+    Check(state.has_value()&&action.completed&&!action.timedOut,"real settings editor sequence completed");
+    Check(NativeMenus(Clock()).empty()&&!OwnWindow(L"LumeWidgetColorPickerWindow")&&!OwnWindow(L"LumeWidgetPositionEditorWindow"),"settings editor resources released");
+}
+void SettingsPage(shell::ClockSession& session,ui::PageCommand command){
+    const auto state=session.HandlePage(command,Clock());
+    Check(state&&state->find(L"\"saved\":true")!=std::wstring::npos,"current settings page command saves successfully");
+}
+void SettingsScale(shell::ClockSession& session,int percent){
+    SettingsPage(session,ui::ParsePageCommand(L"v1|clock|scale|"+std::to_wstring(percent)));
+}
 int RestoreChild(const std::string& path) {
     LocalSettingsFileStore files;settings::JsonSettingsCodec codec;settings::SettingsStore store(files,codec);
     const auto loaded=store.Load(path);
@@ -226,11 +245,10 @@ void VerifyRestart(const std::filesystem::path& path,const std::string& expected
     LocalSettingsFileStore files;std::string actual;
     Check(files.Read(path.string()+".restored",actual)&&actual==expected,"all style preferences survive actual process restart");
 }
-void VerifyReset(clock::ClockController& controller) {
+template<class Owner,class Reset,class State> void VerifyResetImpl(Owner& controller,Reset reset,State state) {
     const HWND beforeReset = Clock();
     const auto before = controller.Snapshot();
-    const auto reset = ui::ClockActionForPage(ui::ParsePageCommand(L"v1|clock|reset"));
-    Check(reset.has_value() && controller.Handle(*reset), "settings reset applies to the real clock runtime");
+    Check(reset(), "settings reset applies to the real clock runtime");
     Check(Clock() == beforeReset && controller.Running(), "reset redraws the existing clock surface");
     const auto& after = controller.Snapshot();
     Check(after.style == before.style && after.Active().x == before.Active().x &&
@@ -248,9 +266,17 @@ void VerifyReset(clock::ClockController& controller) {
               profile.x == previous.x && profile.y == previous.y && profile.locked == previous.locked,
               "other styles keep their independently saved appearance");
     }
-    Check(ui::ClockPageState(controller).find(L"\"customColor\":false") != std::wstring::npos &&
-          ui::ClockPageState(controller).find(L"\"alpha\":255") != std::wstring::npos,
+    Check(state().find(L"\"customColor\":false") != std::wstring::npos &&
+          state().find(L"\"alpha\":255") != std::wstring::npos,
           "reset acknowledgement reports the default appearance to settings");
+}
+void VerifyReset(clock::ClockController& controller){
+    VerifyResetImpl(controller,[&]{const auto a=ui::ClockActionForPage(ui::ParsePageCommand(L"v1|clock|reset"));return a&&controller.Handle(*a);},
+        [&]{return ui::ClockPageState(controller);});
+}
+void VerifyReset(shell::ClockSession& session){
+    VerifyResetImpl(session,[&]{const auto state=session.HandlePage(ui::PageCommand::ClockReset,Clock());return state&&state->find(L"\"saved\":true")!=std::wstring::npos;},
+        [&]{return session.State();});
 }
 void Run(bool resetOnly) {
     const auto output=std::getenv("LUME_CLOCK_PROBE_OUTPUT");
@@ -305,69 +331,78 @@ void Run(bool resetOnly) {
         "failed write restores the native clock and preserves module and application snapshots");
     const auto afterFailedSave=store.Load(path.string());
     Check(Encoded(afterFailedSave,afterFailedSave.clock)==beforeFailedSave,"failed write preserves persisted settings");
+    controller.Shutdown();active=nullptr;
+    int created=0;
+    shell::ClockSession session(GetModuleHandleW(nullptr),preferences.clock,saveClock,
+        [&](const std::wstring&,bool error){callbackOk=!error&&callbackOk;},[&]{++openSettings;});
+    session.SetCreateHandler([&]{++created;});
+    Check(session.Restore()&&session.Running(),"restore real clock settings session");
+    const auto beforeCreate=Encoded(preferences,session.Snapshot());Menu({9});
+    Check(created==1&&Encoded(preferences,session.Snapshot())==beforeCreate,"first menu action routes new clock without altering current instance");
     int styleRow=0;  // Retired styles have no menu row.
     for(int style=0;style<static_cast<int>(clock::kStyleCount);++style) {
         if(clock::Retired(static_cast<clock::Style>(style)))continue;
         Menu({0,styleRow++});
-        Check(controller.Snapshot().style==clock::StyleName(static_cast<clock::Style>(style)),"menu changes actual clock style");
-        const int beforeCancel=saves;const auto before=Encoded(preferences,controller.Snapshot());
+        Check(session.Snapshot().style==clock::StyleName(static_cast<clock::Style>(style)),"menu changes actual clock style");
+        const int beforeCancel=saves;const auto before=Encoded(preferences,session.Snapshot());
         PopupDriver cancel{0};cancel.cancelMenu=true;Menu(cancel);
-        PopupDriver color{4};color.color=true;color.accept=false;Menu(color);
-        PopupDriver position{2,0};position.position=true;position.accept=false;Menu(position);
-        Check(saves==beforeCancel&&Encoded(preferences,controller.Snapshot())==before,"menu/color/position cancellation performs no save");
-        const auto initialColor=controller.Snapshot().Active().color;
-        color.accept=true;color.colorInput=ColorInput::AlphaOnly;Menu(color);
-        Check(controller.Snapshot().Active().color==initialColor&&controller.Snapshot().Active().alpha==64,"alpha-only input preserves the initial color");
+        PopupDriver color{4};color.color=true;color.accept=false;SettingsEditor(session,color);
+        PopupDriver position{2,0};position.position=true;position.accept=false;SettingsEditor(session,position);
+        Check(saves==beforeCancel&&Encoded(preferences,session.Snapshot())==before,"menu and settings-editor cancellation performs no save");
+        const auto initialColor=session.Snapshot().Active().color;
+        color.accept=true;color.colorInput=ColorInput::AlphaOnly;SettingsEditor(session,color);
+        Check(session.Snapshot().Active().color==initialColor&&session.Snapshot().Active().alpha==64,"alpha-only input preserves the initial color");
         color.colorInput=ColorInput::Hex;
-        color.accept=true;Menu(color);
-        Check(controller.Snapshot().Active().color==0x1267AB&&controller.Snapshot().Active().alpha==128&&controller.Snapshot().Active().customColor,"HEX then alpha input preserves both values in persisted clock state");
-        color.colorInput=ColorInput::Rgb;Menu(color);
-        Check(controller.Snapshot().Active().color==0x2D59AA&&controller.Snapshot().Active().alpha==96,"RGB then alpha input preserves both values");
-        color.colorInput=ColorInput::HexAlphaSlider;Menu(color);
-        Check(controller.Snapshot().Active().color==0x1267AB&&std::abs(controller.Snapshot().Active().alpha-128)<=1,"alpha slider preserves pending HEX input");
-        color.colorInput=ColorInput::RgbAlphaSlider;Menu(color);
-        Check(controller.Snapshot().Active().color==0x2D59AA&&std::abs(controller.Snapshot().Active().alpha-191)<=1,"alpha slider preserves pending RGB input");
-        position.accept=true;Menu(position);
-        Check(controller.Snapshot().Active().x==420&&controller.Snapshot().Active().y==260,"coordinate confirmation reaches persisted state");
-        Menu({1,0});Check(controller.Snapshot().Active().scale==50,"size submenu lower bound 50 percent");
-        PopupDriver largest{1,0};largest.scrollSizeToEnd=true;Menu(largest);
-        Check(controller.Snapshot().Active().scale==300,"scroll size submenu upper bound 300 percent");
-        Check(controller.Handle({clock::ActionType::Scale,100}),"return to 100 percent for drag checks");
-        Menu({6});Check(controller.Snapshot().Active().locked,"menu locks clock");
-        SendMessageW(Clock(),WM_LBUTTONDOWN,MK_LBUTTON,MAKELPARAM(10,10));
+        color.accept=true;SettingsEditor(session,color);
+        Check(session.Snapshot().Active().color==0x1267AB&&session.Snapshot().Active().alpha==128&&session.Snapshot().Active().customColor,"HEX then alpha input preserves both values in persisted clock state");
+        color.colorInput=ColorInput::Rgb;SettingsEditor(session,color);
+        Check(session.Snapshot().Active().color==0x2D59AA&&session.Snapshot().Active().alpha==96,"RGB then alpha input preserves both values");
+        color.colorInput=ColorInput::HexAlphaSlider;SettingsEditor(session,color);
+        Check(session.Snapshot().Active().color==0x1267AB&&std::abs(session.Snapshot().Active().alpha-128)<=1,"alpha slider preserves pending HEX input");
+        color.colorInput=ColorInput::RgbAlphaSlider;SettingsEditor(session,color);
+        Check(session.Snapshot().Active().color==0x2D59AA&&std::abs(session.Snapshot().Active().alpha-191)<=1,"alpha slider preserves pending RGB input");
+        position.accept=true;SettingsEditor(session,position);
+        Check(session.Snapshot().Active().x==420&&session.Snapshot().Active().y==260,"coordinate confirmation reaches persisted state");
+        SettingsScale(session,40);Check(clock::CurrentScalePercent(session.Snapshot().Active(),static_cast<clock::Style>(style))==40,"settings scale lower bound 40 percent");
+        SettingsScale(session,300);Check(clock::CurrentScalePercent(session.Snapshot().Active(),static_cast<clock::Style>(style))==300,"settings scale upper bound 300 percent");
+        SettingsScale(session,100);
+        Menu({6});Check(session.Snapshot().Active().locked,"menu locks clock");
+        RECT client{};Check(GetClientRect(Clock(),&client)!=FALSE,"read clock body bounds");
+        const LPARAM bodyPoint=MAKELPARAM(client.right/2,client.bottom/2);
+        SendMessageW(Clock(),WM_LBUTTONDOWN,MK_LBUTTON,bodyPoint);
         Check(GetCapture()!=Clock(),"locked clock refuses drag capture");
-        Menu(position);Check(controller.Snapshot().Active().x==420,"locked clock still accepts coordinate editor");
-        Menu({6});Check(!controller.Snapshot().Active().locked,"menu unlocks clock");
+        SettingsEditor(session,position);Check(session.Snapshot().Active().x==420,"locked clock still accepts settings coordinate editor");
+        Menu({6});Check(!session.Snapshot().Active().locked,"menu unlocks clock");
         const int beforeDrag=saves;
-        SendMessageW(Clock(),WM_LBUTTONDOWN,MK_LBUTTON,MAKELPARAM(10,10));
+        SendMessageW(Clock(),WM_LBUTTONDOWN,MK_LBUTTON,bodyPoint);
         Check(GetCapture()==Clock(),"unlocked clock captures drag");
-        SendMessageW(Clock(),WM_LBUTTONUP,0,MAKELPARAM(10,10));
+        SendMessageW(Clock(),WM_LBUTTONUP,0,bodyPoint);
         Check(saves==beforeDrag+1&&GetCapture()==nullptr,"drag release persists once and releases capture");
         const int beforeAbortedDrag=saves;
-        SendMessageW(Clock(),WM_LBUTTONDOWN,MK_LBUTTON,MAKELPARAM(10,10));ReleaseCapture();
+        SendMessageW(Clock(),WM_LBUTTONDOWN,MK_LBUTTON,bodyPoint);ReleaseCapture();
         Check(saves==beforeAbortedDrag,"lost capture cancels drag without persisting");
-        Menu({2,3});
+        SettingsPage(session,ui::PageCommand::ClockCenter);
         RECT bounds{};GetWindowRect(Clock(),&bounds);MONITORINFO monitor{};monitor.cbSize=sizeof(monitor);
         GetMonitorInfoW(MonitorFromWindow(Clock(),MONITOR_DEFAULTTONEAREST),&monitor);
         Check(std::abs((bounds.left+bounds.right)-(monitor.rcWork.left+monitor.rcWork.right))<=2&&
               std::abs((bounds.top+bounds.bottom)-(monitor.rcWork.top+monitor.rcWork.bottom))<=2,"center command centers visible native bounds");
-        position.accept=true;Menu(position);GetWindowRect(Clock(),&bounds);
+        position.accept=true;SettingsEditor(session,position);GetWindowRect(Clock(),&bounds);
         const LONG topBeforeHorizontalCenter=bounds.top;
-        const int yBeforeHorizontalCenter=controller.Snapshot().Active().y;
-        Menu({2,4});GetWindowRect(Clock(),&bounds);
+        const int yBeforeHorizontalCenter=session.Snapshot().Active().y;
+        SettingsPage(session,ui::PageCommand::ClockCenterHorizontal);GetWindowRect(Clock(),&bounds);
         GetMonitorInfoW(MonitorFromWindow(Clock(),MONITOR_DEFAULTTONEAREST),&monitor);
         Check(std::abs((bounds.left+bounds.right)-(monitor.rcWork.left+monitor.rcWork.right))<=2&&
-              bounds.top==topBeforeHorizontalCenter&&controller.Snapshot().Active().y==yBeforeHorizontalCenter,
+              bounds.top==topBeforeHorizontalCenter&&session.Snapshot().Active().y==yBeforeHorizontalCenter,
               "horizontal center preserves vertical position and centers visible native bounds");
         Menu({5});Check(openSettings==styleRow,"open settings routed once without closing clock");
-        Check(ui::ClockPageState(controller).find(L"\"running\":true")!=std::wstring::npos,"page snapshot reflects running native state");
-        std::cout<<"PASS style "<<clock::StyleName(static_cast<clock::Style>(style))<<": menus, cancel/confirm, scale bounds, locks, drag lifecycle, center, settings route\n";
+        Check(session.State().find(L"\"running\":true")!=std::wstring::npos,"page snapshot reflects running native state");
+        std::cout<<"PASS style "<<clock::StyleName(static_cast<clock::Style>(style))<<": menus and settings, cancel/confirm, scale bounds, locks, drag lifecycle, center, settings route\n";
     }
     Check(callbackOk,"all native actions accepted by controller");
-    VerifyReset(controller);
+    VerifyReset(session);
     const auto saved=store.Load(path.string());
     Check(saved.schemaVersion==3&&saved.widgets.empty(),"clock transactions preserve the existing schema 3 format");
-    const auto expected=Encoded(preferences,controller.Snapshot());controller.Shutdown();Check(!Clock(),"shutdown destroys native surface");
+    const auto expected=Encoded(preferences,session.Snapshot());session.Shutdown();Check(!Clock(),"shutdown destroys native surface");
     VerifyRestart(path,expected);
     NativeClockRuntime restoredRuntime(GetModuleHandleW(nullptr),[&](clock::Action action){callbackOk=active->Handle(action)&&callbackOk;});
     preferences=store.Load(path.string());

@@ -1,6 +1,7 @@
 #include "platform/windows/widget_ui/desktop_level.h"
 #include <cstdio>
 #include "apps/shell/balanced_game_policy.h"
+#include "core/ui/webview_lifecycle.h"
 #include <atomic>
 #include <thread>
 using namespace lume::platform::windows;
@@ -51,6 +52,91 @@ void BalancedGames(){
     policy.Configure(false,{std::filesystem::path(image).u8string()});Refresh();
     Check(!balancedIdle && IsWindowVisible(widget),"turning off balanced mode restores immediately");
     Stop();contextReader={};DestroyWindow(widget);
+}
+void ManagerScreenshotScenario(){
+    using namespace window_layer;
+    constexpr RECT screen{0,0,800,600};
+    HWND manager=Make(lume::window_ids::ManagerClass,{100,80,700,520},0);
+    HWND game=Make(L"AyuTestFullscreenGame",screen);
+    HWND secondScreenGame=Make(L"AyuTestSecondScreenGame",{800,0,1600,600});
+    HWND overlay=Make(L"Qt5152QWindowIcon",screen,WS_EX_TOPMOST|WS_EX_TOOLWINDOW);
+    HWND transparent=Make(L"AyuTestTransparentOverlay",screen,WS_EX_TOPMOST|WS_EX_LAYERED|WS_EX_TRANSPARENT);
+    Check(manager&&game&&secondScreenGame&&overlay&&transparent,"isolated manager and capture surfaces created");
+    if(!manager||!game||!secondScreenGame||!overlay||!transparent){
+        for(HWND window:{transparent,overlay,secondScreenGame,game,manager})if(window)DestroyWindow(window);
+        return;
+    }
+    lume::shell::BalancedGamePolicy policy;
+    lume::ui::WebViewLifecycle lifecycle;
+    lifecycle.OnReady();
+    bool covered=false;
+    unsigned hiddenEvents=0,resumeEvents=0;
+    ULONGLONG now=100;
+    const auto observe=[&](Context state){
+        policy.Observe(state,now+=40);
+        const bool desired=lume::shell::ManagerGameCovered(covered,policy.InFront(),manager,state);
+        if(covered!=desired){
+            covered=desired;
+            const auto actions=covered?lifecycle.OnHidden():lifecycle.OnVisible();
+            if(covered)hiddenEvents++;else resumeEvents++;
+            Check(std::any_of(actions.begin(),actions.end(),[&](const auto& action){
+                return action.type==lume::ui::WebViewLifecycle::Action::Type::NotifyVisibility&&action.visible==!covered;
+            }),"real WebView lifecycle receives exactly the intended coverage transition");
+        }
+        Check(IsWindowVisible(manager)&&!IsIconic(manager),"manager HWND always remains available");
+    };
+    const auto front=[&](HWND hwnd,bool fullscreen){
+        Context frontState;frontState.foreground=hwnd;frontState.foreignForeground=hwnd!=manager;
+        GetWindowRect(hwnd,&frontState.foregroundBounds);
+        if(fullscreen)frontState.fullscreen={screen};
+        return frontState;
+    };
+    observe(front(manager,false));
+    const auto captured=[&](const wchar_t* image,const wchar_t* /*label*/){
+        RECT bounds{};wchar_t cls[128]{};GetWindowRect(overlay,&bounds);
+        GetClassNameW(overlay,cls,ARRAYSIZE(cls));
+        auto state=front(overlay,true);
+        // Production detection requires a different process; the fixture uses
+        // the exact shape detector with real HWND bounds/style/class and a
+        // synthetic executable identity. No real external app is launched.
+        state.screenshotCapture=capture_overlay::Shape(image,bounds,screen,
+            static_cast<DWORD>(GetWindowLongPtrW(overlay,GWL_STYLE)),
+            static_cast<DWORD>(GetWindowLongPtrW(overlay,GWL_EXSTYLE)),cls);
+        Check(state.screenshotCapture,"known screenshot app identity and real topmost popup shape recognized");
+        return state;
+    };
+    for(const wchar_t* image:{L"Weixin.exe",L"WeChat.exe",L"QQ.exe",L"TIM.exe",L"SnippingTool.exe",
+         L"ScreenClippingHost.exe",L"ScreenSketch.exe",L"QQScreenShot.exe",L"Snipaste.exe",L"PixPin.exe"}){
+        const auto capture=captured(image,L"capture");
+        for(unsigned iteration=0;iteration<4;++iteration){
+            SendMessageW(manager,WM_ACTIVATE,WA_INACTIVE,reinterpret_cast<LPARAM>(overlay));
+            observe(capture);
+            SendMessageW(manager,WM_ACTIVATE,WA_ACTIVE,reinterpret_cast<LPARAM>(overlay));
+            observe(front(manager,false));
+            Check(!covered&&hiddenEvents==0&&resumeEvents==0,
+                "screenshot focus transition must not hide, suspend, or resume a visible WebView");
+        }
+    }
+    auto unknownOverlay=front(transparent,true);
+    unknownOverlay.foregroundBounds={}; // real Context excludes layered/transparent occluders
+    observe(unknownOverlay);
+    Check(!covered&&hiddenEvents==0&&resumeEvents==0,"transparent capture-like overlay cannot claim manager coverage");
+    observe(front(game,true));
+    Check(covered&&hiddenEvents==1&&resumeEvents==0,"genuine opaque fullscreen game still pauses covered manager");
+    lifecycle.OnCleanupAcknowledged(1);
+    lifecycle.OnSuspendCompleted(1,true);
+    for(unsigned iteration=0;iteration<4;++iteration){
+        observe(captured(L"Weixin.exe",L"capture over game"));
+        observe(front(game,true));
+        Check(covered&&hiddenEvents==1&&resumeEvents==0,"screenshot over fullscreen game keeps existing manager suspension");
+    }
+    observe(front(manager,false));
+    Check(!covered&&hiddenEvents==1&&resumeEvents==1,"genuine game dismissal resumes manager once");
+    auto remote=front(secondScreenGame,true);remote.fullscreen={{800,0,1600,600}};
+    observe(remote);
+    Check(!covered&&hiddenEvents==1&&resumeEvents==1,"game on other display cannot suspend visible manager");
+    observe(front(manager,false));
+    for(HWND hwnd:{transparent,overlay,secondScreenGame,game,manager})DestroyWindow(hwnd);
 }
 void FullscreenProtectionDisabled(){
     using namespace window_layer;
@@ -431,6 +517,7 @@ void Scenario(){
 
     HWND host=Make(L"LumePolicyDesktop",{0,0,800,600});
     HWND view=Make(L"SHELLDLL_DefView",{0,0,1,1},0,host,WS_CHILD|WS_VISIBLE);
+    desktop_level::MarkFixtureDesktopHost(host);
     HWND app=Make(L"LumePolicyOrdinaryApp",{0,0,600,500},0);
     HWND widget=Make(L"LumeNativeDesktopPolicyWidget",{30,30,230,200});
     constexpr UINT flags=SWP_NOMOVE|SWP_NOSIZE|SWP_NOACTIVATE|SWP_NOOWNERZORDER;
@@ -452,6 +539,7 @@ void DesktopRestoreScenario(){
     contextReader=[&]{return next;};desktopForeground=[&]{return atDesktop;};
     HWND host=Make(L"LumePolicyRestoreDesktop",{0,0,800,600});
     HWND view=Make(L"SHELLDLL_DefView",{0,0,1,1},0,host,WS_CHILD|WS_VISIBLE);
+    desktop_level::MarkFixtureDesktopHost(host);
     HWND app=Make(L"LumePolicyRestoreBrowser",{0,0,800,560},0);
     HWND widget=Make(L"LumeNativeDesktopRestoreWidget",{30,30,230,200});
     HWND dock=Make(L"LumeNativeDesktopRestoreDock",{250,500,600,570});
@@ -556,6 +644,7 @@ void DesktopMenuScenario(){
     HWND app=Make(L"LumePolicyMenuBrowser",{0,0,800,560},0);
     HWND host=Make(L"LumePolicyMenuDesktop",{0,0,800,600});
     HWND view=Make(L"SHELLDLL_DefView",{0,0,1,1},0,host,WS_CHILD|WS_VISIBLE);
+    desktop_level::MarkFixtureDesktopHost(host);
     HWND widget=Make(L"LumeNativeDesktopMenuWidget",{30,30,230,200});
     HWND menu=Make(L"LumePolicyOwnedMenu",{80,80,260,340},WS_EX_TOOLWINDOW,widget);
     HWND submenu=Make(L"LumePolicyOwnedSubmenu",{260,80,420,240},WS_EX_TOOLWINDOW,menu);
@@ -620,8 +709,10 @@ void VerifiedDesktopPlacementScenario(){
     constexpr UINT flags=SWP_NOMOVE|SWP_NOSIZE|SWP_NOACTIVATE|SWP_NOOWNERZORDER;
     HWND lower=Make(L"LumePolicyLowerProgman",{0,0,800,600});
     HWND lowerView=Make(L"SHELLDLL_DefView",{0,0,1,1},0,lower,WS_CHILD|WS_VISIBLE);
+    desktop_level::MarkFixtureDesktopHost(lower);
     HWND foregroundHost=Make(L"LumePolicyActualWorkerW",{0,0,800,600});
     HWND view=Make(L"SHELLDLL_DefView",{0,0,1,1},0,foregroundHost,WS_CHILD|WS_VISIBLE);
+    desktop_level::MarkFixtureDesktopHost(foregroundHost);
     HWND shelf=Make(L"LumeNativeDesktopVerifiedShelf",{30,30,230,200});
     HWND app=Make(L"LumePolicyVerifiedApplication",{0,0,800,560});
     Check(Register(shelf,Kind::Desktop),"register verified placement shelf");
@@ -677,11 +768,340 @@ void VerifiedDesktopPlacementScenario(){
     desktop_level::desktopPlacementAnchor.Reset();
     for(const auto window:{app,shelf,view,foregroundHost,lowerView,lower})DestroyWindow(window);
 }
+unsigned refusedPlacementAttempts=0,forcedPlacementHides=0;
+BOOL WINAPI RefuseWidgetPlacement(HWND window,HWND after,int x,int y,int w,int h,UINT flags){
+    if(flags&SWP_HIDEWINDOW){++forcedPlacementHides;return SetWindowPos(window,after,x,y,w,h,flags);}
+    ++refusedPlacementAttempts;SetLastError(ERROR_ACCESS_DENIED);return FALSE;
+}
+void PlacementFailureScenario(){
+    using namespace desktop_level;
+    constexpr UINT flags=SWP_NOMOVE|SWP_NOSIZE|SWP_NOACTIVATE|SWP_NOOWNERZORDER;
+    HWND host=Make(L"LumePolicyFailureHost",{0,0,800,600});
+    HWND view=Make(L"SHELLDLL_DefView",{0,0,1,1},0,host,WS_CHILD|WS_VISIBLE);
+    MarkFixtureDesktopHost(host);
+    HWND widget=Make(L"LumeNativeDesktopFailureWidget",{40,40,260,220});
+    HWND app=Make(L"LumePolicyFailureApp",{0,0,800,550},0);
+
+    SetWindowPos(app,HWND_BOTTOM,0,0,0,0,flags);
+    SetWindowPos(host,HWND_TOP,0,0,0,0,flags);
+    SetWindowPos(widget,host,0,0,0,0,flags);
+    foregroundDesktop=verifiedInteractionDesktop=host;immediateForeground=host;
+    refusedPlacementAttempts=forcedPlacementHides=0;
+    Check(!RequestPlacement(widget,app,flags,host,true,RefuseWidgetPlacement,ImmediateForeground)&&
+          refusedPlacementAttempts==2&&forcedPlacementHides==0&&IsWindowVisible(widget),
+          "failed verified desktop placement keeps widget visible for next retry");
+
+    SetWindowPos(app,HWND_TOP,0,0,0,0,flags);
+    foregroundDesktop=verifiedInteractionDesktop=nullptr;immediateForeground=app;
+    refusedPlacementAttempts=forcedPlacementHides=0;
+    Check(!RequestPlacement(widget,app,flags,host,true,RefuseWidgetPlacement,ImmediateForeground)&&
+          refusedPlacementAttempts==2&&forcedPlacementHides==0&&IsWindowVisible(widget)&&Above(app,widget),
+          "failed ordinary-app placement preserves only an already-covered widget");
+
+    SetWindowPos(widget,HWND_TOP,0,0,0,0,flags);
+    Check(Above(widget,app),"failure test starts with widget dangerously above ordinary foreground");
+    refusedPlacementAttempts=forcedPlacementHides=0;
+    Check(!RequestPlacement(widget,app,flags,host,true,RefuseWidgetPlacement,ImmediateForeground)&&
+          refusedPlacementAttempts==2&&forcedPlacementHides==1&&!IsWindowVisible(widget),
+          "failed placement still hides a widget above an ordinary foreground app");
+    immediateForeground=nullptr;foregroundDesktop=verifiedInteractionDesktop=nullptr;
+    for(HWND w:{app,widget,view,host})DestroyWindow(w);
+}
+void BatchDesktopRepairScenario(){
+    using namespace desktop_level;
+    using namespace window_layer;
+    constexpr UINT flags=SWP_NOMOVE|SWP_NOSIZE|SWP_NOACTIVATE|SWP_NOOWNERZORDER;
+    HWND host=Make(L"LumePolicyBatchHost",{0,0,800,600});
+    HWND view=Make(L"SHELLDLL_DefView",{0,0,1,1},0,host,WS_CHILD|WS_VISIBLE);
+    MarkFixtureDesktopHost(host);
+    HWND app=Make(L"LumePolicyBatchApplication",{0,0,800,560},0);
+    HWND first=Make(L"LumeNativeDesktopBatchOne",{30,30,230,200});
+    HWND second=Make(L"LumeNativeDesktopBatchTwo",{260,30,460,200});
+    HWND shelf=Make(L"LumeNativeDesktopBatchShelf",{40,240,460,440});
+    HWND icons=Make(lume::window_ids::DockIconsClass,{200,520,600,570});
+    HWND bar=Make(lume::window_ids::DockBarClass,{200,540,600,580});
+    HWND companion=Make(L"LumePolicyBatchDisplay",{30,30,230,200});
+    SetPropW(shelf,lume::window_ids::DesktopShelfProp,reinterpret_cast<HANDLE>(1));
+    SetPropW(companion,lume::window_ids::DesktopCompanionOwnerProp,first);
+    for(HWND w:{first,second,shelf,icons,bar}){
+        Check(Register(w,Kind::Desktop),"register all-covered batch root");
+        if(w!=icons&&w!=bar)KeepShowDesktopIntent(w);
+    }
+    Check(Register(companion,Kind::Desktop,first),"register visible same-thread display companion");
+    const std::vector<HWND> covered{first,second,shelf};
+    const std::vector<HWND> all{first,second,shelf,icons,bar,companion};
+    SetWindowPos(app,HWND_TOPMOST,0,0,0,0,flags);
+    SetWindowPos(app,HWND_NOTOPMOST,0,0,0,0,flags);
+    foregroundDesktop=verifiedInteractionDesktop=host;immediateForeground=host;
+    // Replay the measured real Shell transition: the old foreground
+    // notification is still outstanding; live WorkerW is already foreground.
+    for(HWND w:all)SetWindowPos(w,host,0,0,0,0,flags);
+    foregroundDesktop=verifiedInteractionDesktop=nullptr;immediateForeground=app;
+    const HWND parent=GetAncestor(host,GA_PARENT);
+    Check(!detail::VerifiedReorderHost(nullptr,parent,EVENT_OBJECT_REORDER,OBJID_WINDOW,CHILDID_SELF,
+        immediateForeground,true)&&!detail::TryBatchForActualDesktop(host,ImmediateForeground)&&Above(host,first),
+        "old live ordinary foreground cannot bootstrap uncached desktop placement");
+    immediateForeground=host;
+    Check(detail::VerifiedReorderHost(nullptr,parent,EVENT_OBJECT_REORDER,OBJID_WINDOW,CHILDID_SELF,
+        immediateForeground,true)==host&&
+        !detail::VerifiedReorderHost(nullptr,app,EVENT_OBJECT_REORDER,OBJID_WINDOW,CHILDID_SELF,immediateForeground,true),
+        "exact actual desktop-parent reorder authenticates host before delayed foreground notification");
+    Check(detail::TryBatchForActualDesktop(host,ImmediateForeground)&&Above(app,icons)&&Above(icons,bar)&&
+        Above(bar,shelf)&&Above(shelf,first)&&Above(first,companion)&&Above(companion,host)&&Above(second,host),
+        "ordinary queued entry atomically repairs all covered roots without cached foreground proof");
+    Check(!detail::TryBatchForActualDesktop(host,ImmediateForeground),
+        "already-ordered families require no further batch");
+    foregroundDesktop=verifiedInteractionDesktop=host;
+    LARGE_INTEGER frequency{},begin{},end{};QueryPerformanceFrequency(&frequency);
+    double maximumBatchMs=0;
+    for(unsigned cycle=0;cycle<8;++cycle){
+        for(HWND w:all)SetWindowPos(w,host,0,0,0,0,flags);
+        Check(Above(app,host)&&Above(host,first)&&Above(host,bar),
+            "all visible resident families are behind real desktop, below application ceiling");
+        QueryPerformanceCounter(&begin);
+        const bool restored=detail::BatchCoveredDesktop(host,ImmediateForeground,covered,true);
+        QueryPerformanceCounter(&end);
+        if(frequency.QuadPart>0)maximumBatchMs=(std::max)(maximumBatchMs,
+            1000.0*static_cast<double>(end.QuadPart-begin.QuadPart)/static_cast<double>(frequency.QuadPart));
+        Check(restored,"single verified native deferred batch restores all covered widget and Dock roots");
+        for(HWND w:all)Check(IsWindowVisible(w)&&Above(w,host)&&Above(app,w)&&
+            !(GetWindowLongPtrW(w,GWL_EXSTYLE)&WS_EX_TOPMOST),
+            "batch keeps every family visible, normal-band and below ordinary app ceiling");
+        Check(Above(icons,bar)&&GetWindow(icons,GW_HWNDNEXT)==bar&&Above(bar,shelf)&&
+            Above(shelf,first)&&Above(shelf,second)&&GetWindow(first,GW_HWNDNEXT)==companion,
+            "batch preserves contiguous Dock pair, resident bands and owner/display order");
+    }
+    std::printf("private desktop eight verified batch cycles: max %.3f ms (not compositor latency)\n",maximumBatchMs);
+    // Real Windows desktops may have hundreds of hidden top-level HWNDs.
+    // Exercise the ranked sibling snapshot with actual HWNDs (private desktop
+    // only), keeping the original strict app ceiling and family assertions.
+    std::vector<HWND> inert;
+    for(unsigned i=0;i<240;++i){
+        const HWND item=Make(L"LumePolicyInertHidden",{0,0,1,1},WS_EX_TOOLWINDOW,nullptr,WS_POPUP);
+        if(item){SetWindowPos(item,host,0,0,0,0,flags);inert.push_back(item);}
+    }
+    Check(inert.size()==240,"create high-window-count isolated rank fixture");
+    for(HWND w:all)SetWindowPos(w,host,0,0,0,0,flags);
+    const detail::ZOrderSnapshot crowded(host);
+    Check(crowded.order.size()>=inert.size()+all.size()&&crowded.Above(app,host)&&
+        crowded.Above(host,first)&&!crowded.Above(first,host),
+        "rank snapshot detects actual covered registered roots on a crowded private desktop");
+    Check(detail::TryBatchForActualDesktop(host,ImmediateForeground)&&Above(app,icons)&&
+        Above(icons,bar)&&Above(bar,shelf)&&Above(first,companion)&&Above(companion,host),
+        "crowded actual desktop batch keeps exact ceiling and clears covered roots");
+    for(HWND item:inert)DestroyWindow(item);
+    // The Dock watcher may win the foreground-event race and settle its
+    // two HWNDs before the shared widget watcher sees the remaining cover.
+    // Keep that already-correct higher band in place, then batch below it.
+    for(HWND w:{first,second,shelf,companion})SetWindowPos(w,host,0,0,0,0,flags);
+    const HWND dockPrev=GetWindow(icons,GW_HWNDPREV);
+    Check(Above(icons,host)&&Above(bar,host)&&Above(host,first),"partial recovery starts below an already correct Dock pair");
+    Check(detail::BatchCoveredDesktop(host,ImmediateForeground,covered,false)&&
+        GetWindow(icons,GW_HWNDPREV)==dockPrev&&GetWindow(icons,GW_HWNDNEXT)==bar&&Above(bar,shelf)&&
+        Above(shelf,first)&&Above(shelf,second)&&Above(app,icons)&&Above(first,host),
+        "batch restores covered widgets below the already-correct Dock and ordinary app ceiling");
+    for(HWND w:all)SetWindowPos(w,host,0,0,0,0,flags);
+    immediateForeground=app;
+    Check(!detail::BatchCoveredDesktop(host,ImmediateForeground,covered,true)&&Above(host,first),
+        "ordinary live foreground forbids a batch even with stale desktop intent");
+    const DesktopBatchPlacement placement{host,ImmediateForeground,all};
+    activeDesktopBatch=&placement;
+    WINDOWPOS denied{first,app,0,0,0,0,flags};
+    Changing(reinterpret_cast<LPARAM>(&denied));
+    Check((denied.flags&SWP_NOZORDER)!=0,"batch window callback rechecks changed foreground before moving");
+    immediateForeground=host;
+    WINDOWPOS allowed{first,app,0,0,0,0,flags};
+    Changing(reinterpret_cast<LPARAM>(&allowed));
+    Check((allowed.flags&SWP_NOZORDER)==0,"only current verified batch member permits z-order");
+    activeDesktopBatch=nullptr;
+    HWND menu=Make(L"LumePolicyBatchMenu",{40,40,260,260},WS_EX_TOOLWINDOW,first);
+    Check(Register(menu,Kind::Popup,first),"register independent active popup beside batch");
+    Check(!detail::BatchCoveredDesktop(host,ImmediateForeground,covered,true),
+        "visible popup takes conservative menu/family placement path, not group restack");
+    DestroyWindow(menu);
+    HWND topCompanion=Make(L"LumePolicyTopmostBatchCompanion",{30,30,230,200},WS_EX_TOOLWINDOW|WS_EX_TOPMOST);
+    SetPropW(topCompanion,lume::window_ids::DesktopCompanionOwnerProp,first);
+    Check(!detail::BatchCoveredDesktop(host,ImmediateForeground,covered,true),
+        "topmost associated companion vetoes normal-band deferred transaction");
+    DestroyWindow(topCompanion);
+    HWND topPopup=Make(L"LumePolicyTopmostBatchPopup",{40,40,260,260},WS_EX_TOOLWINDOW|WS_EX_TOPMOST,first);
+    Check(!detail::BatchCoveredDesktop(host,ImmediateForeground,covered,true),
+        "topmost owned popup vetoes whole desktop family batch");
+    DestroyWindow(topPopup);
+    // Real taskbar hover gallery signature: only this exact registered,
+    // same-thread normal owned popup is part of the Dock batch. The existing
+    // unrelated/menu/topmost vetoes above must remain unchanged.
+    constexpr DWORD previewEx=WS_EX_LAYERED|WS_EX_TOOLWINDOW|WS_EX_NOACTIVATE;
+    HWND hoverPreview=Make(L"LumeNativeDockPreview",{200,350,600,510},previewEx,icons);
+    Check(Register(hoverPreview,Kind::Popup,icons)&&detail::VerifiedDockPreview(hoverPreview,icons),
+        "exact passive owned Dock hover gallery has verified signature");
+    for(HWND w:all)SetWindowPos(w,host,0,0,0,0,flags);
+    SetWindowPos(hoverPreview,host,0,0,0,0,flags);
+    Check(Above(host,hoverPreview)&&Above(host,icons),"host covers real owned gallery and its owner");
+    Check(detail::BatchCoveredDesktop(host,ImmediateForeground,covered,true)&&
+        Above(app,hoverPreview)&&Above(hoverPreview,icons)&&detail::NextVisibleSibling(hoverPreview)==icons&&
+        GetWindow(hoverPreview,GW_OWNER)==icons&&Above(icons,bar)&&Above(bar,shelf)&&Above(first,host),
+        "batch restores real passive preview immediately above its owner under application ceiling");
+    // Dock and one widget already recovered by earlier queued messages:
+    // preserve the Dock preview family and batch the remaining widget roots
+    // without rejecting the already-correct opted-in peer.
+    for(HWND w:{first,shelf,companion})SetWindowPos(w,host,0,0,0,0,flags);
+    Check(Above(second,host)&&Above(host,first),"mix of previously recovered and covered widget roots");
+    const HWND previewPrev=GetWindow(hoverPreview,GW_HWNDPREV);
+    Check(detail::BatchCoveredDesktop(host,ImmediateForeground,{first,shelf},false)&&
+        GetWindow(hoverPreview,GW_HWNDPREV)==previewPrev&&detail::NextVisibleSibling(hoverPreview)==icons&&
+        Above(app,hoverPreview)&&Above(bar,shelf)&&Above(shelf,second)&&Above(shelf,first)&&
+        Above(first,companion)&&Above(companion,host)&&Above(second,host),
+        "mixed resident widget batch respects already-correct Dock hover family and ordinary app ceiling");
+    HWND fakeHover=Make(L"LumeNativeDockPreview",{200,350,600,510},previewEx,first);
+    Check(Register(fakeHover,Kind::Popup,first)&&!detail::VerifiedDockPreview(fakeHover,icons),
+        "same class with wrong owner is never a verified Dock hover gallery");
+    for(HWND w:all)SetWindowPos(w,host,0,0,0,0,flags);
+    SetWindowPos(hoverPreview,host,0,0,0,0,flags);
+    Check(!detail::BatchCoveredDesktop(host,ImmediateForeground,covered,true),
+        "wrong-owner lookalike remains an arbitrary owned popup veto");
+    DestroyWindow(fakeHover);
+    SetWindowPos(hoverPreview,HWND_TOPMOST,0,0,0,0,flags);
+    Check(!detail::VerifiedDockPreview(hoverPreview,icons)&&
+        !detail::BatchCoveredDesktop(host,ImmediateForeground,covered,true),
+        "topmost exact class is not eligible for a normal-band batch");
+    DestroyWindow(hoverPreview);
+    // Unrelated overlay remains topmost and does not block a safe normal-band batch.
+    HWND overlay=Make(L"LumePolicyBatchForeignOverlay",{10,10,100,80},WS_EX_TOOLWINDOW|WS_EX_TOPMOST);
+    for(HWND w:all)SetWindowPos(w,host,0,0,0,0,flags);
+    Check(detail::BatchCoveredDesktop(host,ImmediateForeground,covered,true)&&
+        (GetWindowLongPtrW(overlay,GWL_EXSTYLE)&WS_EX_TOPMOST)&&Above(overlay,icons),
+        "unrelated topmost overlay stays untouched above restored desktop batch");
+    DestroyWindow(overlay);
+    // Production hover gallery is normally destroyed with its own Dock
+    // icon owner (never reparent the owner's family).
+    HWND ownerLifetimePreview=Make(L"LumeNativeDockPreview",{200,350,600,510},previewEx,icons);
+    Check(Register(ownerLifetimePreview,Kind::Popup,icons),"register owner-lifetime preview");
+    DestroyWindow(icons);
+    Check(!IsWindow(ownerLifetimePreview),"native owned preview lifetime follows only its actual Dock owner");
+    immediateForeground=nullptr;foregroundDesktop=verifiedInteractionDesktop=nullptr;
+    desktopPlacementAnchor.Reset();
+    for(HWND w:{companion,bar,shelf,second,first,app,view,host})DestroyWindow(w);
+}
+void DialogAndMenuTransitionScenario(){
+    using namespace window_layer;
+    constexpr UINT flags=SWP_NOMOVE|SWP_NOSIZE|SWP_NOACTIVATE|SWP_NOOWNERZORDER;
+    const HWND host=Make(L"LumePolicyDialogDesktop",{0,0,800,600});
+    const HWND view=Make(L"SHELLDLL_DefView",{0,0,1,1},0,host,WS_CHILD|WS_VISIBLE);
+    desktop_level::MarkFixtureDesktopHost(host);
+    const HWND first=Make(L"LumeNativeDesktopDialogWidget",{30,30,230,200});
+    const HWND second=Make(L"LumeNativeDesktopDialogPeer",{260,30,460,200});
+    const HWND app=Make(lume::window_ids::ManagerClass,{0,0,800,560},0);
+    const HWND dialog=Make(L"LumePolicyNativeFileChooser",{100,100,700,500},0,first,
+                           WS_POPUP|WS_CAPTION|WS_VISIBLE);
+    const HWND dialogView=Make(L"SHELLDLL_DefView",{0,0,1,1},0,dialog,WS_CHILD|WS_VISIBLE);
+    for(HWND widget:{first,second}){
+        Check(Register(widget,Kind::Desktop),"register dialog/menu transition widget");
+        KeepShowDesktopIntent(widget);
+    }
+    Check(!desktop_level::HostsDesktopIcons(dialog)&&desktop_level::Host()==host,
+          "same-process file dialog with icon view cannot become desktop host");
+    Check(!desktop_level::OwnDesktopInteraction(dialog),
+          "arbitrary modal dialog does not inherit desktop exemption from its owner");
+    verifiedDesktopInteraction=[&](HWND active){
+        return desktop_level::IsDesktopInteractionForeground(active,host);
+    };
+    Context next;contextReader=[&]{return next;};Start();
+    const HWND initialForeground=GetForegroundWindow();
+    for(unsigned cycle=0;cycle<12;++cycle){
+        // Model a true desktop raise while ordinary windows remain on the
+        // desktop's z-order, as Explorer does during repeated Win+D.
+        ShowWindow(dialog,SW_HIDE);ShowWindow(app,SW_HIDE);
+        SetWindowPos(host,HWND_TOPMOST,0,0,0,0,flags);
+        SetWindowPos(host,HWND_NOTOPMOST,0,0,0,0,flags);
+        desktop_level::Watcher::ForegroundChanged(host,host);
+        desktop_level::verifiedInteractionDesktop=host;
+        Check(desktop_level::OrdinaryVerifiedDesktopHost(first,false,true,host,true)==host&&
+              desktop_level::KeepVerifiedDesktopMenuFocus(first,first)&&
+              !desktop_level::KeepVerifiedDesktopMenuFocus(first,app),
+              "ordinary widget selection and same-thread menu use verified desktop order; ordinary apps do not");
+        for(HWND widget:{first,second})desktop_level::Place(widget,false);
+        for(HWND widget:{first,second})
+            Check(IsWindowVisible(widget)&&desktop_level::Above(widget,host)&&
+                !(GetWindowLongPtrW(widget,GWL_EXSTYLE)&WS_EX_TOPMOST),
+                "show desktop keeps resident widgets visible above the host in normal band");
+
+        const HWND menu=Make(L"LumePolicyNativeWidgetMenu",{60,60,260,260},WS_EX_TOOLWINDOW,first);
+        const HWND child=Make(L"LumePolicyNativeWidgetSubmenu",{260,60,420,260},WS_EX_TOOLWINDOW,menu);
+        Check(Register(menu,Kind::Popup,first)&&Register(child,Kind::Popup,menu),"register actual nested popup HWNDs");
+        for(HWND active:{menu,child,menu}){
+            desktop_level::Watcher::ForegroundChanged(active,active);
+            desktop_level::verifiedInteractionDesktop=host;
+            next=CaptureForeground(active,QUNS_RUNNING_D3D_FULL_SCREEN);
+            Refresh();
+            Check(!next.exclusive&&!next.allDisplays&&next.fullscreen.empty(),
+                  "verified desktop menu cannot inherit stale game notification state");
+            for(HWND widget:{first,second}){
+                SetWindowPos(widget,host,0,0,0,0,flags);
+            }
+            immediateForeground=active;
+            Check(desktop_level::detail::RepairCoveredShowDesktopWidgets(host,ImmediateForeground),
+                  "late desktop raise during genuine menu interaction is repaired");
+            for(HWND widget:{first,second})
+                Check(IsWindowVisible(widget)&&desktop_level::Above(widget,host)&&!Suppressed(widget),
+                      "opening nested menu retains both widgets above desktop");
+        }
+        DestroyWindow(child);DestroyWindow(menu);
+        // Live reproduction: Win+D -> active widget/menu -> NULL foreground;
+        // all still-visible roots move below WorkerW for seconds, without
+        // suppression/minimize. An expired short lease must not discard the
+        // verified desktop interaction and reclassify it as an application.
+        desktop_level::passiveDesktopHost=host;desktop_level::passiveDesktopUntil=0;
+        immediateForeground=nullptr;
+        next=CaptureForeground(nullptr,QUNS_BUSY);Refresh();
+        Check(!next.exclusive&&!next.allDisplays&&desktop_level::PassiveDesktopHost(nullptr,true)==host,
+              "proven desktop interaction survives NULL beyond short menu lease");
+        for(HWND widget:{first,second})SetWindowPos(widget,host,0,0,0,0,flags);
+        desktop_level::Watcher::ForegroundChanged(app,nullptr); // stale queued event, actual NULL
+        Check(desktop_level::detail::RepairCoveredShowDesktopWidgets(host,ImmediateForeground)&&
+              desktop_level::Above(first,host)&&desktop_level::Above(second,host),
+              "NULL desktop interaction repairs both covered widgets despite stale foreground delivery");
+        Check(IsWindowVisible(first)&&IsWindowVisible(second)&&!Suppressed(first)&&!Suppressed(second),
+              "visible desktop roots remain unsuppressed in normal QUNS state");
+        Check(CaptureForeground(nullptr,QUNS_RUNNING_D3D_FULL_SCREEN).allDisplays,
+              "NULL provenance does not override actual exclusive notification protection");
+        desktop_level::Watcher::ForegroundChanged(host,host);
+        for(HWND widget:{first,second})desktop_level::Place(widget,false);
+        Check(IsWindowVisible(first)&&IsWindowVisible(second)&&desktop_level::Above(first,host)&&
+              desktop_level::Above(second,host),"dismiss nested menus without hiding either component");
+
+        // Settings and a same-process common file chooser are real normal
+        // top-level windows, not the widget family, even when owned by it.
+        ShowWindow(app,SW_SHOWNOACTIVATE);ShowWindow(dialog,SW_SHOWNOACTIVATE);
+        SetWindowPos(app,HWND_TOP,0,0,0,0,flags);SetWindowPos(dialog,HWND_TOP,0,0,0,0,flags);
+        const auto delivered=desktop_level::detail::CurrentForegroundEvent(host,dialog);
+        Check(delivered==dialog,"late desktop event cannot override live file dialog foreground");
+        desktop_level::Watcher::ForegroundChanged(delivered,dialog);
+        for(HWND widget:{first,second})desktop_level::Place(widget,false);
+        Check(!desktop_level::DesktopForeground(host)&&desktop_level::Host()==host&&
+              desktop_level::PassiveDesktopHost(nullptr,true)==nullptr&&
+              desktop_level::Above(app,first)&&desktop_level::Above(app,second)&&
+              desktop_level::Above(dialog,first)&&desktop_level::Above(dialog,second),
+              "both settings and file chooser cover all resident widgets");
+        Check(GetForegroundWindow()==initialForeground,"isolated layer changes do not activate any widget");
+    }
+    // Preserve the existing fullscreen protection and restore policy.
+    next={};next.allDisplays=true;Refresh();
+    Check(!IsWindowVisible(first)&&!IsWindowVisible(second),"real fullscreen protection still hides widgets");
+    next={};Refresh();
+    Check(IsWindowVisible(first)&&IsWindowVisible(second),"fullscreen exit restores both wanted widgets");
+    Stop();contextReader={};verifiedDesktopInteraction={};
+    immediateForeground=nullptr;desktop_level::foregroundDesktop=nullptr;
+    desktop_level::verifiedInteractionDesktop=nullptr;desktop_level::passiveDesktopHost=nullptr;desktop_level::passiveDesktopUntil=0;
+    desktop_level::desktopPlacementAnchor.Reset();
+    for(HWND w:{dialogView,dialog,app,second,first,view,host})DestroyWindow(w);
+}
 void LateDesktopRaiseScenario(){
     using namespace window_layer;
     constexpr UINT flags=SWP_NOMOVE|SWP_NOSIZE|SWP_NOACTIVATE|SWP_NOOWNERZORDER;
     HWND host=Make(L"LumePolicyLateRaisedDesktop",{0,0,800,600});
     HWND view=Make(L"SHELLDLL_DefView",{0,0,1,1},0,host,WS_CHILD|WS_VISIBLE);
+    desktop_level::MarkFixtureDesktopHost(host);
     HWND shelf=Make(L"LumeNativeDesktopLateRaiseShelf",{30,30,230,200});
     HWND clock=Make(L"LumeNativeDesktopLateRaiseClock",{260,30,460,200});
     HWND island=Make(L"LumeNativeDesktopLateRaiseIsland",{300,0,500,65});
@@ -730,6 +1150,7 @@ void ImmediateRestackScenario(){
     constexpr UINT flags=SWP_NOMOVE|SWP_NOSIZE|SWP_NOACTIVATE|SWP_NOOWNERZORDER;
     HWND host=Make(L"LumePolicyImmediateDesktop",{0,0,800,600});
     HWND view=Make(L"SHELLDLL_DefView",{0,0,1,1},0,host,WS_CHILD|WS_VISIBLE);
+    desktop_level::MarkFixtureDesktopHost(host);
     WNDCLASSW type{};type.hInstance=GetModuleHandleW(nullptr);type.lpfnWndProc=ImmediateRestackProc;
     type.lpszClassName=L"LumeNativeDesktopImmediateFixture";RegisterClassW(&type);
     ImmediateRestackFixture fixture;
@@ -758,12 +1179,43 @@ void ImmediateRestackScenario(){
     desktop_level::foregroundDesktop=nullptr;desktop_level::desktopPlacementAnchor.Reset();
     DestroyWindow(widget);DestroyWindow(view);DestroyWindow(host);
 }
+void SameDesktopFocusReturnScenario(){
+    constexpr UINT flags=SWP_NOMOVE|SWP_NOSIZE|SWP_NOACTIVATE|SWP_NOOWNERZORDER;
+    HWND host=Make(L"LumePolicyClickDesktop",{0,0,800,600});
+    HWND view=Make(L"SHELLDLL_DefView",{0,0,1,1},0,host,WS_CHILD|WS_VISIBLE);
+    desktop_level::MarkFixtureDesktopHost(host);
+    const HWND widget=Make(L"LumeNativeDesktopClickFixture",{30,30,230,200});
+    const HWND app=Make(lume::window_ids::ManagerClass,{0,0,800,560},0);
+    Check(window_layer::Register(widget,window_layer::Kind::Desktop),"register same-host click fixture");
+    window_layer::KeepShowDesktopIntent(widget);
+    Check(desktop_level::detail::SameVerifiedDesktopFocus(host,host,widget,host)&&
+          desktop_level::detail::SameVerifiedDesktopFocus(host,host,host,widget)&&
+          !desktop_level::detail::SameVerifiedDesktopFocus(host,host,app,host)&&
+          !desktop_level::detail::SameVerifiedDesktopFocus(host,host,widget,app),
+          "click return within verified desktop is distinguished from a real application transition");
+    window_layer::Context before{},after{};
+    before.foreground=widget;after.foreground=host;
+    Check(!desktop_level::detail::ShouldBroadcastDesktopFocus(true,before,after,false,false)&&
+          desktop_level::detail::ShouldBroadcastDesktopFocus(false,before,after,false,false),
+          "settled same desktop click skips the broadcast; genuine desktop return does not");
+    after.exclusive=true;
+    Check(!desktop_level::detail::DesktopReturnPolicyUnchanged(before,after,false,false),"exclusive policy transition still demands normal reconciliation");
+    SetWindowPos(widget,host,0,0,0,0,flags);
+    immediateForeground=host;
+    Check(desktop_level::Above(host,widget)&&desktop_level::detail::RepairCoveredShowDesktopWidgets(host,ImmediateForeground)&&
+          desktop_level::Above(widget,host),"actual Explorer raise still repairs the specifically covered widget");
+    immediateForeground=app;
+    Check(!desktop_level::detail::RepairCoveredShowDesktopWidgets(host,ImmediateForeground),"ordinary app foreground vetoes desktop repair");
+    immediateForeground=nullptr;
+    DestroyWindow(widget);DestroyWindow(app);DestroyWindow(view);DestroyWindow(host);
+    desktop_level::foregroundDesktop=desktop_level::verifiedInteractionDesktop=nullptr;
+}
 }
 int main(){
     wchar_t name[80]{};swprintf_s(name,L"LumeLayerPolicy-%lu",GetCurrentProcessId());
     HDESK desktop=CreateDesktopW(name,nullptr,nullptr,0,GENERIC_ALL,nullptr);
     if(!desktop)return 2;
-    std::thread test([&]{if(!SetThreadDesktop(desktop)){++failures;return;}BalancedGames();FullscreenProtectionDisabled();PopupContentOcclusion();DesktopPeekScenario();BlockedMaterialRestackScenario();ShellTransitionScenario();MaximizedWorkAreaTransitionScenario();FullscreenInputReleaseScenario();Scenario();DesktopRestoreScenario();HideBeforeShowDesktopScenario();DesktopMenuScenario();VerifiedDesktopPlacementScenario();LateDesktopRaiseScenario();ImmediateRestackScenario();});test.join();CloseDesktop(desktop);
+    std::thread test([&]{if(!SetThreadDesktop(desktop)){++failures;return;}BalancedGames();ManagerScreenshotScenario();FullscreenProtectionDisabled();PopupContentOcclusion();DesktopPeekScenario();BlockedMaterialRestackScenario();ShellTransitionScenario();MaximizedWorkAreaTransitionScenario();FullscreenInputReleaseScenario();Scenario();DesktopRestoreScenario();HideBeforeShowDesktopScenario();DesktopMenuScenario();VerifiedDesktopPlacementScenario();PlacementFailureScenario();BatchDesktopRepairScenario();DialogAndMenuTransitionScenario();LateDesktopRaiseScenario();ImmediateRestackScenario();SameDesktopFocusReturnScenario();});test.join();CloseDesktop(desktop);
     if(!failures)std::puts("PASS isolated display policy: fullscreen, multimonitor, families, late callbacks and application ceilings");
     return failures?1:0;
 }

@@ -1,6 +1,7 @@
 #pragma once
 #include <windows.h>
 #include <optional>
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -11,6 +12,13 @@ public:
 	// ShowActions: 11 打开设置，其余命令保持调用方约定。
 	// createLabel: "新建天气" and the like, the first entry when given; it returns CreateCommand.
 	static constexpr UINT CreateCommand = 1460;
+    // Experimental direct-child renderer: a separately owned normal menu.
+    // Caller verifies host/foreground and supplies fail-closed placement.
+    static UINT ShowMountedActions(HWND logicalOwner,POINT,HWND ownAnchor,
+        const std::function<bool()>& verify,const std::function<bool(HWND)>& place,bool locked);
+    static UINT RunMountedMenu(HWND logicalOwner,HWND ownAnchor,
+        const std::function<bool()>& verify,const std::function<bool(HWND)>& place,
+        const std::function<UINT()>& show);
 	static constexpr UINT AcrylicCommand = 1461;
 	static UINT ShowActions(HWND owner, POINT position, bool canRefresh, bool canCreate, bool compact = false, bool list = false, bool frosted = false, bool canMaterial = false, bool locked = false, bool canCalendarTheme = false, int calendarTheme = 0, bool solid = false, const wchar_t* createLabel = nullptr, bool none = false, bool supportsNone = true, bool acrylicAvailable = false, bool acrylic = false);
 	static UINT Show(HWND owner, POINT position, int x, int y,
@@ -49,6 +57,8 @@ public:
 	// Compact text-only layout for short menus such as the application tray.
 	static UINT ShowItems(HWND owner, POINT position, const std::vector<Action>& items, bool compact = false,
 		Scope scope = Scope::Desktop);
+	// Canvas styles use the established icon menu and checked style submenu.
+	static UINT ShowCanvasStyle(HWND owner, POINT position, bool locked, const std::vector<std::wstring>& styles, int selected, UINT firstCommand);
 	static UINT ShowScreenshotPin(HWND owner, POINT position);
 	// Audio spectrum: 30 + style index, IDM_LUME_WIDGET_SIZE_FIRST.. for 50..300%,
 	// shared position commands, then 11 settings, 12 lock and 1 close.

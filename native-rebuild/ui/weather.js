@@ -1,12 +1,12 @@
 import {escapeHTML as h} from './dom.js';
 import {settingsFrame,settingsGroup,settingsSelect,syncSettingsSelect,settingsReset,syncSettingsControlBusy} from './settings-frame.js';
 import {settingsWidgetSize,syncWidgetSize} from './settings-range.js';
-import {glassSettingsSection} from './glass-settings.js';
+import {glassSettingsSection,glassMaterialValue} from './glass-settings.js';
 import {t} from './localization.js';
 import {findWeatherLocations,isGeoWeatherCity,loadWeatherLocations,weatherLocationCatalog} from './weather-location.js';
 
 export const weatherStyles=()=>[['1',t('样式一','Style 1')],['2',t('样式二','Style 2')],['3',t('样式三','Style 3')],['4',t('样式四','Style 4')]];
-const materials=()=>[['liquid-glass',t('液态玻璃','Liquid glass')],['frosted-glass',t('磨砂玻璃','Frosted glass')],['acrylic',t('亚克力材质','Acrylic')],['none',t('无材质','No material')]];
+const materials=()=>[['liquid-glass',t('液态玻璃','Liquid glass')],['frosted-glass',t('磨砂玻璃','Frosted glass')],['blur-glass',t('毛玻璃','Blur glass')],['acrylic',t('亚克力材质','Acrylic')],['none',t('无材质','No material')]];
 const cityOptions=[['auto','自动定位','Automatic location'],['beijing','北京','Beijing'],['shanghai','上海','Shanghai'],
   ['guangzhou','广州','Guangzhou'],['shenzhen','深圳','Shenzhen'],['hangzhou','杭州','Hangzhou'],
   ['chengdu','成都','Chengdu'],['wuhan','武汉','Wuhan'],['nanjing','南京','Nanjing'],['zhengzhou','郑州','Zhengzhou']];
@@ -241,7 +241,7 @@ export function weatherPage(state,tab='settings') {
     settingsGroup(
       `<div class="setting-row"><label for="weather-style">${t('样式','Style')}</label>${settingsSelect('weather-style',t('样式','Style'),p.style||'1',weatherStyles(),disabled)}</div>`+
       `<div class="setting-row">${settingsWidgetSize('weather-size',p.width??400,400,disabled,'weather')}</div>`+
-      `<div class="setting-row"><label for="weather-material">${t('材质设置','Material')}</label>${settingsSelect('weather-material',t('材质设置','Material'),p.material,materials(),disabled)}</div>`,t('外观','Appearance'))+
+      `<div class="setting-row"><label for="weather-material">${t('材质设置','Material')}</label>${settingsSelect('weather-material',t('材质设置','Material'),glassMaterialValue('weather',p.material),materials(),disabled)}</div>`,t('外观','Appearance'))+
     glassSettingsSection('weather')+
     `${settingsReset('weather-reset',disabled)}`:
     `<div class="settings-details"><h3>${t('功能说明','About this widget')}</h3><p>${h(description)}</p><p>${t('组件可拖动、调整大小或锁定，位置随拖动保存。右键菜单可依次选择省份、城市和区县定位；按 F5 可刷新天气。退出阿虞桌面时组件一同关闭。','Drag, resize or lock the widget. Its position is saved when dragged. Use the context menu to choose a province, city and district in sequence, or press F5 to refresh the weather. The widget closes when you exit ayu.')}</p>`+
@@ -274,7 +274,7 @@ export function syncWeatherControls(root,state) {
   const search = root.querySelector('[data-weather-city-search]');
   if (search) syncSettingsControlBusy(search,disabled);
   root.querySelectorAll('[data-weather-city-results] button').forEach(button => { button.disabled = disabled; });
-  syncSettingsSelect(root,'weather-material',state.weather.material,materials(),disabled);
+  syncSettingsSelect(root,'weather-material',glassMaterialValue('weather',state.weather.material),materials(),disabled);
   const recovery=root.querySelector('[data-weather-location-recovery]');
   if(recovery) {
     recovery.hidden=!locationFailed(state);

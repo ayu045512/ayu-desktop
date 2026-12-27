@@ -90,6 +90,8 @@ const views = [
 
   "desktopBeauty",
   "widgets",
+  "globalMaterial",
+  "canvasRing", "canvasSystem", "canvasSteam", "canvasGameCover", "canvasContainer",
   "clock",
   "calendar",
   "performance",

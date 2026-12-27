@@ -1,11 +1,11 @@
 import {settingsFrame, settingsSelect, syncSettingsControlBusy, syncSettingsSelect,settingsReset,settingsColor,syncSettingsColor,settingsGroup} from "./settings-frame.js";
 import {settingsRange,syncSettingsRange} from "./settings-range.js";
 import { t } from "./localization.js";
-import {glassSettingsSection} from "./glass-settings.js";
+import {glassSettingsSection,glassMaterialValue} from "./glass-settings.js";
 const styles=()=>[["welfare",t("样式一","Style 1")],["mond",t("样式二","Style 2")],["insideDream",t("样式三","Style 3")],["simple",t("样式四","Style 4")],["largeDate",t("样式五","Style 5")],["analogClassic",t("时钟·经典","Clock · Classic")],["digitalCard",t("时钟·数字","Clock · Digital")],["analogMinimal",t("时钟·简约","Clock · Minimal")],["analogSquare",t("时钟·方形","Clock · Square")],["cityCard",t("时钟·城市","Clock · City")]];
 const cards=["analogClassic","digitalCard","analogMinimal","analogSquare","cityCard"];
-const materials=()=>[["none",t("无材质","No material")],["liquid-glass",t("液态玻璃","Liquid glass")],["frosted-glass",t("磨砂玻璃","Frosted glass")],["acrylic",t("亚克力材质","Acrylic")]];
-const materialRow=state=>`<div class="setting-row"><label for="clock-material">${t("材质设置","Material")}</label>${settingsSelect("clock-material",t("材质设置","Material"),state.clock.material??"none",materials(),state.status==="saving")}</div>`;
+const materials=()=>[["none",t("无材质","No material")],["liquid-glass",t("液态玻璃","Liquid glass")],["frosted-glass",t("磨砂玻璃","Frosted glass")],["blur-glass",t("毛玻璃","Blur glass")],["acrylic",t("亚克力材质","Acrylic")]];
+const materialRow=state=>`<div class="setting-row"><label for="clock-material">${t("材质设置","Material")}</label>${settingsSelect("clock-material",t("材质设置","Material"),glassMaterialValue("clock",state.clock.material??"none"),materials(),state.status==="saving")}</div>`;
 const clockColor=clock=>"#"+(clock.color??0xffffff).toString(16).padStart(6,"0");
 const positionText=clock=>`X ${clock.x??0} · Y ${clock.y??0}`;
 const cardSizeText=clock=>Number.isInteger(clock.width) && Number.isInteger(clock.height) ? `${clock.width} × ${clock.height}` : "";
@@ -66,7 +66,7 @@ export function syncClockControls(root, state) {
     button.disabled = state.status === "saving";
   });
   syncSettingsSelect(root,"clock-style",state.clock.style,styles(),state.status === "saving");
-  syncSettingsSelect(root,"clock-material",state.clock.material??"none",materials(),state.status === "saving");
+  syncSettingsSelect(root,"clock-material",glassMaterialValue("clock",state.clock.material??"none"),materials(),state.status === "saving");
   const busy = state.status === "saving";
   syncSettingsRange(root,"clock-scale",state.clock.scale??100,40,300,"%",busy);
   const sizeRow=root.querySelector("[data-clock-card-size]");

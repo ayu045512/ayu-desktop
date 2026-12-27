@@ -53,6 +53,8 @@ public:
     bool Restore();
     void SetMaterialSelectionHandler(NativeMaterialSelectionHandler);
     std::optional<std::wstring> HandleMaterialSelection(const NativeMaterialRequest&);
+    // Theme changes the committed material, never the widget lifecycle.
+    bool ApplyThemeMaterial(bool frosted, bool acrylic);
     // external: the snapshot is of another program's playback (see
     // MusicDesktopControls::SetExternal).
     void Update(const music::MusicSnapshot&, bool external = false);

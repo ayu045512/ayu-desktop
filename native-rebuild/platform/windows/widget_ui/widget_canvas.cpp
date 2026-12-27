@@ -73,9 +73,26 @@ struct WidgetCanvas::State {
     unsigned width=0,height=0,dpi=0;
     bool drawing=false;
     float scale=1,offsetX=0,offsetY=0;
-    unsigned clips=0;
+    float presentation=1,presentationX=0,presentationY=0;
+    struct RoundedClip {
+        Com<ID2D1RoundedRectangleGeometry> geometry;
+        Com<ID2D1Layer> layer;
+    };
+    // Null entry is an inexpensive axis clip; non-null owns a D2D layer and
+    // mask geometry until PopLayer. Mixed nesting and destructor are LIFO.
+    std::vector<std::unique_ptr<RoundedClip>> clips;
     std::uint64_t generation=0;
-    ~State(){if(drawing){while(clips){target->PopAxisAlignedClip();--clips;}target->EndDraw();}}
+    void Pop(){
+        if(clips.empty())return;
+        if(clips.back())target->PopLayer();else target->PopAxisAlignedClip();
+        clips.pop_back();
+    }
+    ~State(){if(drawing){while(!clips.empty())Pop();target->EndDraw();}}
+    void Transform(){
+        const float combined=scale*presentation;
+        target->SetTransform(D2D1::Matrix3x2F(combined,0,0,combined,
+            offsetX*combined+presentationX*(1-presentation),offsetY*combined+presentationY*(1-presentation)));
+    }
     void Color(std::uint32_t rgb,float alpha){brush->SetColor(D2D1::ColorF(rgb,std::clamp(alpha,0.f,1.f)));}
     IDWriteTextFormat* Format(float size,WidgetTextWeight weight,WidgetTextAlign align,std::wstring_view text,bool serif=false){
         const bool chinese=ui_font::IsChinese(text);
@@ -137,7 +154,7 @@ bool WidgetCanvas::Begin(float width,float height,unsigned dpi){
         }
         s.width=w;s.height=h;s.dpi=dpi;++s.generation;
     }
-    s.scale=1;s.offsetX=s.offsetY=0;
+    s.scale=1;s.offsetX=s.offsetY=0;s.presentation=1;s.presentationX=s.presentationY=0;
     s.target->BeginDraw();s.target->SetTransform(D2D1::Matrix3x2F::Identity());s.target->Clear(D2D1::ColorF(0,0,0,0));
     for(auto& image:s.preparedImages)image.used=false;
     for(auto& image:s.frameImages)image.used=false;
@@ -146,7 +163,7 @@ bool WidgetCanvas::Begin(float width,float height,unsigned dpi){
 }
 bool WidgetCanvas::Finish(WidgetBitmap& out){
     auto& s=*state_;if(!s.drawing)return false;
-    while(s.clips)PopClip();
+    while(!s.clips.empty())PopClip();
     s.drawing=false;
     if(FAILED(s.target->EndDraw())){s.images.clear();s.preparedImages.clear();s.frameImages.clear();s.target.Reset();s.brush.Reset();return false;}
     s.preparedImages.erase(std::remove_if(s.preparedImages.begin(),s.preparedImages.end(),
@@ -251,25 +268,60 @@ bool WidgetCanvas::PushClip(WidgetRect bounds){
     auto& s=*state_;
     if(!s.drawing||!std::isfinite(bounds.x)||!std::isfinite(bounds.y)||
        !std::isfinite(bounds.width)||!std::isfinite(bounds.height)||bounds.width<0||bounds.height<0)return false;
-    s.target->PushAxisAlignedClip(Rect(bounds),D2D1_ANTIALIAS_MODE_ALIASED);++s.clips;return true;
+    s.clips.emplace_back();
+    s.target->PushAxisAlignedClip(Rect(bounds),D2D1_ANTIALIAS_MODE_ALIASED);return true;
+}
+bool WidgetCanvas::PushRoundedClip(WidgetRect bounds,float radius){
+    auto& s=*state_;
+    if(!s.drawing||!std::isfinite(bounds.x)||!std::isfinite(bounds.y)||
+       !std::isfinite(bounds.width)||!std::isfinite(bounds.height)||!std::isfinite(radius)||
+       bounds.width<=0||bounds.height<=0||radius<0)return false;
+    radius=std::min(radius,std::min(bounds.width,bounds.height)*.5f);
+    if(radius<=.01f)return PushClip(bounds);
+    auto clip=std::make_unique<State::RoundedClip>();
+    if(FAILED(s.factories->draw->CreateRoundedRectangleGeometry(D2D1::RoundedRect(Rect(bounds),radius,radius),clip->geometry.Put()))||
+       FAILED(s.target->CreateLayer(nullptr,clip->layer.Put())))return false;
+    auto* mask=clip->geometry.value;auto* layer=clip->layer.value;
+    s.clips.emplace_back(std::move(clip));
+    s.target->PushLayer(D2D1::LayerParameters(Rect(bounds),mask,D2D1_ANTIALIAS_MODE_PER_PRIMITIVE),layer);
+    return true;
 }
 void WidgetCanvas::Offset(float dx,float dy){
     auto& s=*state_;if(!s.drawing||!std::isfinite(dx)||!std::isfinite(dy))return;
     s.offsetX=dx;s.offsetY=dy;
-    s.target->SetTransform(D2D1::Matrix3x2F(s.scale,0,0,s.scale,dx*s.scale,dy*s.scale));
+    s.Transform();
 }
 void WidgetCanvas::Scale(float value){
     auto& s=*state_;if(!s.drawing||!std::isfinite(value)||value<=0)return;
     s.scale=value;
-    s.target->SetTransform(D2D1::Matrix3x2F(value,0,0,value,s.offsetX*value,s.offsetY*value));
+    s.Transform();
+}
+void WidgetCanvas::Presentation(float value,float centerX,float centerY){
+    auto& s=*state_;
+    if(!s.drawing||!std::isfinite(value)||value<=0||!std::isfinite(centerX)||!std::isfinite(centerY))return;
+    s.presentation=value;s.presentationX=centerX;s.presentationY=centerY;
+    s.Transform();
 }
 void WidgetCanvas::PopClip(){
-    auto& s=*state_;if(!s.drawing||!s.clips)return;
-    s.target->PopAxisAlignedClip();--s.clips;
+    auto& s=*state_;if(!s.drawing||s.clips.empty())return;
+    s.Pop();
 }
 void WidgetCanvas::Rounded(WidgetRect r,float radius,std::uint32_t rgb,float alpha){
     auto& s=*state_;if(!s.drawing||r.width<=0||r.height<=0)return;
     s.Color(rgb,alpha);s.target->FillRoundedRectangle(D2D1::RoundedRect(Rect(r),radius,radius),s.brush.value);
+}
+void WidgetCanvas::Outline(WidgetRect r,float radius,std::uint32_t a,std::uint32_t b,float alpha,float thickness){
+    auto& s=*state_;
+    if(!s.drawing||r.width<=0||r.height<=0||!std::isfinite(thickness)||thickness<=0)return;
+    radius=std::clamp(radius,0.f,std::min(r.width,r.height)/2);
+    const auto shape=D2D1::RoundedRect(Rect(r),radius,radius);
+    if(a==b){s.Color(a,alpha);s.target->DrawRoundedRectangle(shape,s.brush.value,thickness);return;}
+    const D2D1_GRADIENT_STOP stops[]{{0,D2D1::ColorF(a,std::clamp(alpha,0.f,1.f))},{1,D2D1::ColorF(b,std::clamp(alpha,0.f,1.f))}};
+    Com<ID2D1GradientStopCollection> collection;
+    if(FAILED(s.target->CreateGradientStopCollection(stops,2,collection.Put())))return;
+    Com<ID2D1LinearGradientBrush> brush;
+    if(FAILED(s.target->CreateLinearGradientBrush(D2D1::LinearGradientBrushProperties(D2D1::Point2F(r.x,r.y+r.height),D2D1::Point2F(r.x+r.width,r.y)),collection.value,brush.Put())))return;
+    s.target->DrawRoundedRectangle(shape,brush.value,thickness);
 }
 void WidgetCanvas::DashedRounded(WidgetRect r,float radius,std::uint32_t rgb,float alpha,float thickness){
     auto& s=*state_;if(!s.drawing||r.width<=0||r.height<=0||thickness<=0)return;
@@ -498,3 +550,4 @@ bool WidgetCanvas::ImageResource(unsigned id,WidgetRect bounds){
     return true;
 }
 }
+

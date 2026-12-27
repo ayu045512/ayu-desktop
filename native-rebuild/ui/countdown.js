@@ -1,10 +1,10 @@
 import {escapeHTML as h,toggle} from './dom.js';
 import {settingsFrame,settingsSelect,syncSettingsSelect,settingsReset,settingsColor,syncSettingsColor,settingsGroup} from './settings-frame.js';
 import {settingsWidgetSize,syncWidgetSize} from './settings-range.js';
-import {glassSettingsSection} from './glass-settings.js';
+import {glassSettingsSection,glassMaterialValue} from './glass-settings.js';
 import {t} from './localization.js';
 
-const materials=()=>[['liquid-glass',t('液态玻璃','Liquid glass')],['frosted-glass',t('磨砂玻璃','Frosted glass')],['acrylic',t('亚克力材质','Acrylic')],['none',t('无材质','No material')]];
+const materials=()=>[['liquid-glass',t('液态玻璃','Liquid glass')],['frosted-glass',t('磨砂玻璃','Frosted glass')],['blur-glass',t('毛玻璃','Blur glass')],['acrylic',t('亚克力材质','Acrylic')],['none',t('无材质','No material')]];
 // 样式一 is a 400×190 strip by default; the other two are 190×190 squares by default.
 export const countdownStyles=()=>[['1',t('样式一','Style 1')],['2',t('样式二','Style 2')],['3',t('样式三','Style 3')]];
 const countdownDefaultWidth=style=>style==='1'?400:190;
@@ -64,7 +64,7 @@ export function countdownPage(state,tab='settings'){
       `<div class="setting-row">${settingsWidgetSize('countdown-size',p.width??defaultWidth,defaultWidth,disabled,'countdown')}</div>`+
       settingsColor('countdown-color',t('文字颜色','Text color'),p.color,disabled)+
       settingsColor('countdown-accent',t('强调色','Accent color'),p.accent,disabled)+
-      `<div class="setting-row"><label for="countdown-material">${t('材质设置','Material')}</label>${settingsSelect('countdown-material',t('材质设置','Material'),p.material,materials(),disabled)}</div>`,
+      `<div class="setting-row"><label for="countdown-material">${t('材质设置','Material')}</label>${settingsSelect('countdown-material',t('材质设置','Material'),glassMaterialValue('countdown',p.material),materials(),disabled)}</div>`,
       t('外观','Appearance'))+
     glassSettingsSection('countdown')+
     settingsReset('countdown-reset',disabled):
@@ -94,7 +94,7 @@ export function syncCountdownControls(root,state){
   syncSettingsSelect(root,'countdown-style',p.style||'1',countdownStyles(),disabled);
   const defaultWidth=countdownDefaultWidth(p.style||'1');
   syncWidgetSize(root,'countdown-size',p.width??defaultWidth,defaultWidth,disabled);
-  syncSettingsSelect(root,'countdown-material',p.material,materials(),disabled);
+  syncSettingsSelect(root,'countdown-material',glassMaterialValue('countdown',p.material),materials(),disabled);
   syncSettingsColor(root,'countdown-color',p.color,disabled);
   syncSettingsColor(root,'countdown-accent',p.accent,disabled);
   const reset=root.querySelector('[data-action="countdown-reset"]');if(reset)reset.disabled=disabled;

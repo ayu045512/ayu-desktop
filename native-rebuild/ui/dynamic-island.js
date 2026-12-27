@@ -1,6 +1,6 @@
 import {toggle,escapeHTML as h} from './dom.js';
 import {settingsFrame,settingsReset,settingsResetButton,settingsSelect,syncSettingsControlBusy,syncSettingsPending,validScreenNames,settingsScreenName,settingsScreenButtons,syncSettingsScreens} from './settings-frame.js';
-import {glassSettingsSection} from './glass-settings.js';
+import {hoverSettingsSection,glassSettingsSection,glassMaterialValue} from './glass-settings.js';
 import {t} from './localization.js';
 import {expandedWidgetPicker,syncExpandedWidgetPicker,validExpandedLayout,expandedSelectionSummary,decodeExpandedLayout,encodeExpandedLayout} from './expanded-widgets.js';
 import {todoBoardMarkup} from './todo-board.js';
@@ -85,7 +85,7 @@ export function validIslandPreview(m) {
     (m.error==='render'?m.image===''&&m.width===0&&m.height===0:
       m.width===960&&m.height===300&&m.image.length<1500000&&/^data:image\/(png|jpeg);base64,[A-Za-z0-9+/]+=*$/.test(m.image));
 }
-const materialOptions=()=>[['none',t('纯黑','Black')],['liquid-glass',t('液态玻璃','Liquid glass')],['frosted-glass',t('磨砂玻璃','Frosted glass')],['acrylic',t('亚克力材质','Acrylic')]];
+const materialOptions=()=>[['none',t('纯黑','Black')],['liquid-glass',t('液态玻璃','Liquid glass')],['frosted-glass',t('磨砂玻璃','Frosted glass')],['blur-glass',t('毛玻璃','Blur glass')],['acrylic',t('亚克力材质','Acrylic')]];
 const sizeOptions=()=>[['small',t('小','Small')],['standard',t('标准','Standard')],['large',t('大','Large')]];
 const behaviorToggles=()=>[
   ['autoHide',t('空闲时隐藏','Hide when idle')],
@@ -137,7 +137,7 @@ function islandHome(state) {
         <div class="island-appearance__row">
           <div class="island-appearance__label" id="island-material-label">${t('材质','Material')}</div>
           <div class="island-appearance__segments" role="group" aria-labelledby="island-material-label">
-            ${materialOptions().map(([value,label])=>`<button type="button" data-island-preference="material" data-value="${value}" aria-pressed="${p.material===value}" ${busy(state)?'disabled':''}>${label}</button>`).join('')}
+            ${materialOptions().map(([value,label])=>`<button type="button" data-island-preference="material" data-value="${value}" aria-pressed="${glassMaterialValue('dynamicIsland',p.material)===value}" ${busy(state)?'disabled':''}>${label}</button>`).join('')}
           </div>
         </div>
         <div class="island-appearance__row">
@@ -220,6 +220,7 @@ export function islandPage(state,tab='settings') {
           </div>`;
         }).join('')}
       </section>
+      ${hoverSettingsSection("dynamicIsland")}
       <section class="island-settings__section" data-glass-wrap hidden>${glassSettingsSection('dynamicIsland')}</section>
       ${settingsReset('dynamicIsland-reset',disabled,{currentStyle:true})}
     </div>`;
@@ -252,7 +253,7 @@ export function syncIslandControls(root,state) {
       syncBusy(button);
     });
     home.querySelectorAll('[data-island-preference]').forEach(button=>{
-      button.setAttribute('aria-pressed',String(p[button.dataset.islandPreference]===button.dataset.value));
+      button.setAttribute('aria-pressed',String((button.dataset.islandPreference==='material'?glassMaterialValue('dynamicIsland',p.material):p[button.dataset.islandPreference])===button.dataset.value));
       syncBusy(button);
     });
     const screens=home.querySelector('[data-island-screen-options]');

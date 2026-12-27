@@ -34,7 +34,7 @@ public:
     const settings::ClockSettings& Snapshot() const { return controller_.Snapshot(); }
     std::wstring State() const { return ui::ClockPageState(controller_); }
     // The time widget has no material permission step; kept for the group.
-    void SetMaterialSelectionHandler(MaterialSelectionHandler) {}
+    void SetMaterialSelectionHandler(MaterialSelectionHandler handler) { materialSelection_=std::move(handler); }
     // 新建时间 in the right-click menu.
     void SetCreateHandler(std::function<void()> handler) { create_ = std::move(handler); }
     // Whose glass settings and corner radius this time widget uses (glass_scope.h).
@@ -57,6 +57,13 @@ private:
     // What the widget's own window asks for: its menu, a drag, a resize.
     void Native(clock::Action action) {
         if (stopped_) return;
+        if(action.type==clock::ActionType::Material&&materialSelection_){
+            const auto value=action.value;
+            const auto command=value==clock::kMaterialLiquid?ui::PageCommand::ClockMaterialLiquid:
+                value==clock::kMaterialFrosted?ui::PageCommand::ClockMaterialFrosted:
+                value==clock::kMaterialAcrylic?ui::PageCommand::ClockMaterialAcrylic:ui::PageCommand::ClockMaterialNone;
+            materialSelection_(command,runtime_.Handle());return;
+        }
         if (action.type == clock::ActionType::OpenSettings) { if (const auto open = openSettings_) open(); return; }
         if (action.type == clock::ActionType::Create) { if (const auto another = create_) another(); return; }
         const bool ok = controller_.Handle(action);
@@ -80,6 +87,7 @@ private:
 
     Notify notify_;
     std::function<void()> openSettings_, create_;
+    MaterialSelectionHandler materialSelection_;
     platform::windows::NativeClockRuntime runtime_;
     clock::ClockController controller_;
     bool stopped_ = false;

@@ -1,5 +1,6 @@
 #include "apps/shell/dynamic_island_session.h"
 #include "platform/windows/dynamic_island/island_window.h"
+#include "platform/windows/widget_ui/widget_hover_settings.h"
 #include "platform/windows/widget_ui/window_layer_policy.h"
 #include "platform/windows/dynamic_island/island_preview.h"
 #include "platform/windows/dynamic_island/notification_icon.h"
@@ -282,6 +283,16 @@ void CheckAnimationSettings(){
         const int slowClose=measure(IslandAnimationSpeed::Slow,false),fastClose=measure(IslandAnimationSpeed::Fast,false);
         std::cout<<"native animation heights: expand "<<slowOpen<<" / "<<fastOpen<<", collapse "<<slowClose<<" / "<<fastClose<<'\n';
         Check(fastOpen>slowOpen+20&&slowClose>fastClose+20,"speed changes both real expand and collapse trajectories");
+        // Per-component duration uses the existing trajectory without adding
+        // a timer or changing the island's native speed/bounce preset.
+        auto effect=widget_hover::Default(glass_scope::DynamicIsland);
+        effect.duration=280;widget_hover::Set(glass_scope::DynamicIsland,&effect);
+        const auto durationSlow=measure(IslandAnimationSpeed::Normal,true);
+        effect.duration=90;widget_hover::Set(glass_scope::DynamicIsland,&effect);
+        const auto durationFast=measure(IslandAnimationSpeed::Normal,true);
+        widget_hover::Set(glass_scope::DynamicIsland,nullptr);
+        std::cout<<"component duration island heights: "<<durationSlow<<" / "<<durationFast<<'\n';
+        Check(durationFast>durationSlow+15,"component duration changes real dynamic island trajectory");
         const auto peak=[&](IslandBounce bounce){
             display.animationSpeed=IslandAnimationSpeed::Fast;display.bounce=bounce;window.SetDisplay(display);
             window.Expand(false);window.Settle();window.Expand(true);int peak=0;

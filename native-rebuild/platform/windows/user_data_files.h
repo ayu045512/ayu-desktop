@@ -32,8 +32,22 @@ inline bool OwnedFile(std::wstring_view name, std::wstring_view folder) {
     if (folder == L"dynamic-island-preferences.json.tools.images")
         return Strip(name, L".bin") && Digits(name);
 
+    // Sixteen exact bounded game-cover preferences and per-card artwork references.
+    auto coverName=name;
+    Strip(coverName,L".gamecover");
+    if(coverName==L"canvasgamecover.json")return true;
+    constexpr std::wstring_view coverPrefix=L"canvasgamecover.instance-";
+    if(coverName.substr(0,coverPrefix.size())==coverPrefix&&Strip(coverName,L".json")){
+        const auto slot=coverName.substr(coverPrefix.size());
+        if(Digits(slot)&&slot.size()<=2&&slot.front()!=L'0'){
+            unsigned number=0;for(auto c:slot)number=number*10+static_cast<unsigned>(c-L'0');
+            if(number>=1&&number<=15)return true;
+        }
+    }
     static constexpr std::wstring_view files[]{
-        L"application-settings.json", L"diagnostics.json", L"glass-settings.json", L"update-notification.json",
+        L"application-settings.json", L"diagnostics.json", L"glass-settings.json", L"update-notification.json", L"whats-new.json",
+        L"canvasring.json", L"canvasring.json.apps", L"canvassystem.json", L"canvassystem.json.system-slots",
+        L"canvassteam.json", L"canvassteam.json.games", L"canvascontainer.json", L"canvascontainer.json.container",
         L"dock-preferences.json", L"organizer-preferences.json", L"radial-preferences.json",
         L"desktop-icons-preferences.json", L"taskbar-state.json", L"minimize-animation-preferences.json",
         L"dynamic-island-preferences.json", L"dynamic-island-preferences.json.tools",

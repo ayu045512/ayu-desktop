@@ -1,5 +1,6 @@
 #pragma once
 #include "platform/windows/organizer/organizer_view.h"
+#include "platform/windows/material/glass_scope.h"
 #include <string_view>
 #include <unordered_map>
 #include <unordered_set>
@@ -11,6 +12,7 @@ struct OrganizerMotionCell {
     WidgetRect bounds;
     float scale=1,lift=0;
     bool floating=false;
+    float highlight=0; // Eased hover plaque, independent of selection and drag.
 };
 struct OrganizerMotionFrame {
     // index 始终指向本次 Collection；拖动主项排在最后，陪衬最多两个。
@@ -28,15 +30,15 @@ public:
     const OrganizerMotionFrame& Update(const organizer::Collection&,const OrganizerLayout&,
         const std::optional<OrganizerPoint>& pointer,const std::vector<std::string>& dragged,
         std::string_view primary,OrganizerPoint offset,float dt,bool reducedMotion,
-        bool external=false,std::size_t externalCount=0);
+        bool external=false,std::size_t externalCount=0,uint32_t hoverScope=glass_scope::None);
     // 仅未收敛的弹簧需要定时器；静止悬停、拖动和外部提示均会停止。
     bool Active()const;
     void Reset();
 private:
     struct Spring { float value=0,velocity=0; };
     struct ItemMotion {
-        Spring x,y,width,height,scale{1,0},lift;
-        bool dragging=false,floating=false;
+        Spring x,y,width,height,scale{1,0},lift,highlight;
+        bool dragging=false,floating=false,dragScale=false;
     };
     static bool Step(Spring&,float target,float dt,bool reducedMotion,float epsilon);
     std::unordered_map<std::string,ItemMotion> items_;

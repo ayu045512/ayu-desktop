@@ -1,4 +1,5 @@
 #pragma once
+#include "platform/windows/widget_ui/widget_layer_order.h"
 #include "core/calendar/calendar_controller.h"
 #include "platform/windows/calendar/calendar_month_picker.h"
 #include "platform/windows/calendar/calendar_snap.h"
@@ -6,6 +7,8 @@
 #include "platform/windows/calendar/calendar_day_tooltip.h"
 #include "platform/windows/material/widget_material_runtime.h"
 #include "platform/windows/widget_ui/widget_canvas.h"
+#include "platform/windows/widget_ui/hover_card_motion.h"
+#include "platform/windows/widget_ui/layered_surface.h"
 #include <windows.h>
 #include <functional>
 #include <memory>
@@ -19,7 +22,7 @@ public:
     bool Configure(const calendar::Preferences&,bool preservePosition=false,bool explicitBounds=false);
     bool Start(bool preservePosition=false); void Stop();
     // Whose glass settings and corner radius this calendar uses.
-    void SetGlassScope(uint32_t scope){if(glassScope_==scope)return;glassScope_=scope;if(window_)Paint();}
+    void SetGlassScope(uint32_t scope){if(glassScope_==scope)return;glassScope_=scope;widget_layers::SetScope(window_,scope);if(window_)Paint();}
     HWND Handle() const { return window_; }
     bool IsRunning() const { return window_!=nullptr; }
     WidgetMaterialState MaterialState() const {
@@ -62,6 +65,7 @@ private:
     void RevealAgendaFocus();
     bool RefreshTodoClock();
     void ReadTodos();
+    LayeredSurface legacySurface_;
     HINSTANCE instance_; HWND window_=nullptr;
     std::function<void(calendar::Action)> handler_;std::function<void()> onOpenSettings_;
     std::function<calendar::Date()> todayProvider_;
@@ -80,6 +84,7 @@ private:
     CalendarTodoPort todoPort_;CalendarTodoView todos_;CalendarAgendaLayout agenda_;
     TodoSheetWindow todoEditor_;bool todoBusy_=false;
     unsigned dpi_=96;bool dragging_=false,sizing_=false,menuOpen_=false,applying_=false,stopping_=false;
+    hover_card::Motion hoverMotion_;bool hoverRedrawPending_=false;
     POINT dragCursor_{};RECT dragOrigin_{};
     std::optional<POINT> islandTitlePress_;
     RECT dpiSuggested_{};bool dpiPending_=false;
@@ -100,3 +105,4 @@ private:
     std::shared_ptr<bool> alive_=std::make_shared<bool>(true);
 };
 }
+

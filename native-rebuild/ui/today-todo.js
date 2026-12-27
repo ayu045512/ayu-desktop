@@ -1,11 +1,11 @@
 import {escapeHTML as h} from './dom.js';
 import {settingsFrame,settingsGroup,settingsSelect,syncSettingsSelect,settingsReset,settingsColor,syncSettingsColor} from './settings-frame.js';
 import {settingsWidgetSize,syncWidgetSize} from './settings-range.js';
-import {glassSettingsSection} from './glass-settings.js';
+import {glassSettingsSection,glassMaterialValue} from './glass-settings.js';
 import {t} from './localization.js';
 import {todoBoardMarkup} from './todo-board.js';
 
-const materials=()=>[['solid',t('普通','Standard')],['liquid-glass',t('液态玻璃','Liquid glass')],['frosted-glass',t('磨砂玻璃','Frosted glass')],['acrylic',t('亚克力材质','Acrylic')],['none',t('无材质','No material')]];
+const materials=()=>[['solid',t('普通','Standard')],['liquid-glass',t('液态玻璃','Liquid glass')],['frosted-glass',t('磨砂玻璃','Frosted glass')],['blur-glass',t('毛玻璃','Blur glass')],['acrylic',t('亚克力材质','Acrylic')],['none',t('无材质','No material')]];
 export function todayTodoStatus(state) {
   if(state.todayTodoStatus==='saving')return '';
   if(state.todayTodoStatus==='loading')return t('正在读取设置...','Loading settings...');
@@ -32,7 +32,7 @@ export function todayTodoPage(state,tab='settings') {
   const body=tab==='todo'?todoBoardMarkup('widget'):tab==='settings'?
     settingsGroup(
       `<div class="setting-row">${settingsWidgetSize('todayTodo-size',p.width??400,400,disabled,'todayTodo')}</div>`+
-      `<div class="setting-row"><label for="todayTodo-material">${t('材质设置','Material')}</label>${settingsSelect('todayTodo-material',t('材质设置','Material'),p.material,materials(),disabled)}</div>`+
+      `<div class="setting-row"><label for="todayTodo-material">${t('材质设置','Material')}</label>${settingsSelect('todayTodo-material',t('材质设置','Material'),glassMaterialValue('todayTodo',p.material),materials(),disabled)}</div>`+
       settingsColor('todayTodo-color',t('组件颜色','Component color'),p.color??'#2c2c2e',disabled),t('外观','Appearance'))+
     glassSettingsSection('todayTodo')+
     `${settingsReset('todayTodo-reset',disabled)}`:
@@ -46,7 +46,7 @@ export function syncTodayTodoControls(root,state) {
     button.classList.toggle('checked',state.todayTodo.enabled);
     button.setAttribute('aria-checked',String(state.todayTodo.enabled));button.disabled=disabled;
   });
-  syncSettingsSelect(root,'todayTodo-material',state.todayTodo.material,materials(),disabled);
+  syncSettingsSelect(root,'todayTodo-material',glassMaterialValue('todayTodo',state.todayTodo.material),materials(),disabled);
   syncWidgetSize(root,'todayTodo-size',state.todayTodo.width??400,400,disabled);
   syncSettingsColor(root,'todayTodo-color',state.todayTodo.color??'#2c2c2e',disabled);
   const reset=root.querySelector('[data-action="todayTodo-reset"]');if(reset)reset.disabled=disabled;

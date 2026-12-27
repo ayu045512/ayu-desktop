@@ -77,11 +77,9 @@ inline void ApplyForegroundProtection(Context& result, bool shellForeground, QUE
         result.allDisplays = result.fullscreen.empty();
     }
 }
-inline Context Capture() {
-    Context result; result.foreground = GetForegroundWindow();
-    const HWND foreground = result.foreground;
-    QUERY_USER_NOTIFICATION_STATE state = QUNS_ACCEPTS_NOTIFICATIONS;
-    if (FAILED(SHQueryUserNotificationState(&state))) state = QUNS_ACCEPTS_NOTIFICATIONS;
+inline thread_local std::function<bool(HWND)> verifiedDesktopInteraction;
+inline Context CaptureForeground(HWND foreground,QUERY_USER_NOTIFICATION_STATE state) {
+    Context result; result.foreground = foreground;
     DWORD pid = 0; GetWindowThreadProcessId(foreground, &pid);
     const bool application = foreground && IsWindowVisible(foreground) && !IsIconic(foreground) &&
         pid && pid != GetCurrentProcessId() && !ShellDesktop(foreground);
@@ -110,12 +108,20 @@ inline Context Capture() {
             }, reinterpret_cast<LPARAM>(&scan));
         }
     }
-    bool shellForeground = ShellDesktop(foreground) || ShellDesktop(GetAncestor(foreground, GA_ROOT));
+    bool shellForeground = ShellDesktop(foreground) || ShellDesktop(GetAncestor(foreground, GA_ROOT)) ||
+        (verifiedDesktopInteraction && (foreground||!ExclusiveNotificationState(state)) &&
+         verifiedDesktopInteraction(foreground));
     // Avoid opening the foreground process on ordinary windowed-app refreshes.
     if (!shellForeground && (!result.fullscreen.empty() || ExclusiveNotificationState(state)))
         shellForeground = ShellSurface(foreground);
     ApplyForegroundProtection(result, shellForeground, state);
     return result;
+}
+inline Context Capture() {
+    const HWND active=GetForegroundWindow();
+    QUERY_USER_NOTIFICATION_STATE state=QUNS_ACCEPTS_NOTIFICATIONS;
+    if (FAILED(SHQueryUserNotificationState(&state)))state=QUNS_ACCEPTS_NOTIFICATIONS;
+    return CaptureForeground(active,state);
 }
 // Global budget for desktop surfaces, set on the watcher's UI thread.
 inline thread_local bool balancedIdle=false;

@@ -53,10 +53,10 @@ const resets=new Map(['calendar','performance','spectrum','todayTodo','almanac',
 // busy guard; the bridge remains authoritative for wire validation and ranges.
 // resetGlass(scope): a page's restore-defaults also restores that component's
 // liquid glass settings, which are kept apart from its other preferences.
-export function createComponentSettingsCommands({getState,request,send,showNotice,resetGlass}) {
+export function createComponentSettingsCommands({getState,request,send,showNotice,resetGlass,selectVariant}) {
   return {
     select(id,value) {
-      if(Object.hasOwn(selects,id)){request(...selects[id],value);return true;}
+      if(Object.hasOwn(selects,id)){const [scope,field]=selects[id];if(field==='material'&&value==='blur-glass'){selectVariant?.(scope);return true;}request(scope,field,value);return true;}
       if(Object.hasOwn(dockRanges,id)){request('dock',dockRanges[id],Number(value));return true;}
       if(id==='dynamicIsland-layer') {
         if(['desktop','above'].includes(value))request('dynamicIsland','topmost',value==='above');

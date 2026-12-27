@@ -48,13 +48,32 @@ void SectorCoverage(unsigned dpi){
                "blue sector never paints the transparent center");
     }
 }
+void IconScaleCoverage(unsigned dpi){
+    WidgetCanvas canvas;WidgetBitmap idle,scaled;
+    std::array<float,10> scales;scales.fill(1.f);scales[6]=1.08f;
+    Expect(canvas.Begin(320,320,dpi),"unscaled icon draw begins");
+    RadialWindow::Draw(canvas,6);Expect(canvas.Finish(idle),"unscaled icon draw finishes");
+    Expect(canvas.Begin(320,320,dpi),"scaled icon draw begins");
+    RadialWindow::Draw(canvas,6,&scales);Expect(canvas.Finish(scaled),"scaled icon draw finishes");
+    const auto point=lume::radial::SlotPosition(6);
+    unsigned changed=0;
+    for(unsigned y=0;y<idle.height;++y)for(unsigned x=0;x<idle.width;++x){
+        const auto i=static_cast<std::size_t>(y)*idle.width+x;
+        if(idle.pixels[i]==scaled.pixels[i])continue;
+        const float px=(x+.5f)*96/dpi,py=(y+.5f)*96/dpi;
+        Expect(std::abs(px-point.x)<13&&std::abs(py-(point.y-6))<13,
+            "icon magnification leaves label, neighboring slots and sector geometry unchanged");
+        ++changed;
+    }
+    Expect(changed>5,"optional zoom genuinely changes hovered icon pixels");
+}
 int main(){
     Expect(lume::radial::ScreenshotSlot==6,"core screenshot slot stays at lower-left slot 6");
     const auto screenshot=lume::radial::SlotPosition(6);
     Expect(screenshot.x<160&&screenshot.y>160,"slot 6 is in the lower-left quadrant");
     CoInitializeEx(nullptr,COINIT_APARTMENTTHREADED);
     for(unsigned dpi:{96u,120u,144u,192u}){
-        SectorCoverage(dpi);
+        SectorCoverage(dpi);IconScaleCoverage(dpi);
         WidgetCanvas canvas;WidgetBitmap bitmap;
         Expect(canvas.Begin(320,320,dpi),"canvas begin");
         RadialWindow::Draw(canvas,0);Expect(canvas.Finish(bitmap),"draw finishes");

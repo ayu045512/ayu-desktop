@@ -1,10 +1,13 @@
 #pragma once
+#include "platform/windows/widget_ui/widget_layer_order.h"
 
 #include "core/clock/clock_types.h"
 #include "core/widget/widget_registry.h"
 #include "platform/windows/material/widget_material_runtime.h"
 #include "platform/windows/widget_ui/widget_snap_controller.h"
 #include "platform/windows/widget_ui/widget_canvas.h"
+#include "platform/windows/widget_ui/hover_card_motion.h"
+#include "platform/windows/widget_ui/layered_surface.h"
 #include <windows.h>
 #include <functional>
 #include <cstdint>
@@ -30,7 +33,7 @@ public:
     // material is attached again with the new scope on the next paint.
     void SetGlassScope(std::uint32_t scope) {
         if (glassScope_ == scope) return;
-        glassScope_ = scope; attachedRadius_ = -1;
+        glassScope_ = scope; widget_layers::SetScope(window_,scope); attachedRadius_ = -1;
         if (window_ && !suspended_) Paint();
     }
     bool IsRunning() const { return window_ != nullptr && !suspended_; }
@@ -51,6 +54,7 @@ private:
     void UpdateMaterial(float cornerRadius);
     HINSTANCE instance_;
     std::function<void(clock::Action)> handler_;
+    LayeredSurface legacySurface_;
     HWND window_ = nullptr;
     clock::Style style_ = clock::Style::Welfare;
     clock::Appearance appearance_;
@@ -65,6 +69,8 @@ private:
     bool suspended_ = false;
     bool disposed_ = false;
     bool dragging_ = false;
+    bool selectionHot_ = false, hoverRedrawPending_ = false;
+    hover_card::Motion hoverMotion_;
     bool menuOpen_ = false;
     POINT dragCursor_{};
     POINT dragOrigin_{};
@@ -85,3 +91,5 @@ private:
     std::shared_ptr<bool> alive_ = std::make_shared<bool>(true);
 };
 } // namespace lume::platform::windows
+
+

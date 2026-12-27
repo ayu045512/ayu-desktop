@@ -41,6 +41,7 @@ void SpectrumDragArea() {
         Expect(RegisterClassW(&hostClass) != 0, "register spectrum icon view stand-in");
         const auto host = CreateWindowExW(WS_EX_NOACTIVATE, L"LumeSpectrumTestDesktopHost", L"", WS_POPUP,
             0, 0, 1, 1, nullptr, nullptr, instance, nullptr);
+        lume::platform::windows::desktop_level::MarkFixtureDesktopHost(host);
         Expect(host && CreateWindowExW(0, L"SHELLDLL_DefView", L"", WS_CHILD,
             0, 0, 1, 1, host, nullptr, instance, nullptr), "create spectrum desktop stand-in");
         ShowWindow(host, SW_SHOWNOACTIVATE);

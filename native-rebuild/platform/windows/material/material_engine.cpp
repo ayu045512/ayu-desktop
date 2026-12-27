@@ -566,6 +566,23 @@ bool DrawLens(GlassInstance* glass, ID3D11DeviceContext* context, const OutputCa
     values.motion[1] = frost.frostBlur / 100.0f;
     values.motion[2] = frost.frostBrightness / 100.0f;
     values.motion[3] = 1.0f;
+    if(frost.blurGlassEnabled) {
+      const float light=.45f+frost.blurGlassBrightness*.0095f;
+      values.motion[0]=.35f;
+      values.motion[1]=frost.blurGlassSoftness/100.f;
+      values.motion[2]=frost.blurGlassBrightness/100.f;
+      values.interaction[0]=(std::min)(1.f,frost.blurGlassRed*light/255.f);
+      values.interaction[1]=(std::min)(1.f,frost.blurGlassGreen*light/255.f);
+      values.interaction[2]=(std::min)(1.f,frost.blurGlassBlue*light/255.f);
+      values.interaction[3]=.62f;
+      values.readability[0]=1.f;values.readability[2]=frost.blurGlassOpacity;values.readability[3]=1.f;
+    } else if(frost.themeTintEnabled) {
+      values.interaction[0]=frost.tintRed/255.f;
+      values.interaction[1]=frost.tintGreen/255.f;
+      values.interaction[2]=frost.tintBlue/255.f;
+      values.interaction[3]=frost.tintAlpha;
+      values.readability[2]=frost.themeOpacity; values.readability[3]=1.f;
+    }
   }
   values.optical[0] = disc ? 0 : glass->innerRadius.load(std::memory_order_relaxed) * dpi;
   const auto requestedProfile=glass->opticalProfile.load(std::memory_order_relaxed);
@@ -589,7 +606,11 @@ bool DrawLens(GlassInstance* glass, ID3D11DeviceContext* context, const OutputCa
       }
       values.studio = glass->studioShape;
     }
-    values.controls = lume_studio_shape::BuildControlConstants(StudioSettings(glass));
+    const auto studioSettings=StudioSettings(glass);
+    values.controls = lume_studio_shape::BuildControlConstants(studioSettings);
+    if(studioSettings.themeTintEnabled) {
+      values.readability[2]=studioSettings.themeOpacity; values.readability[3]=1.f;
+    }
     values.controls.edge2[3] = glass->neutralOuterShadow ? 1.f : 0.f;
     if (!HasWideSurface(glass)) values.controls.blur[2] = values.controls.blur[3] = 0;  // no room for a shadow
   }
@@ -1847,11 +1868,13 @@ extern "C" __declspec(dllexport) int __cdecl LumeMaterialStatistics(LumeMaterial
 }
 extern "C" __declspec(dllexport) int __cdecl LumeMaterialSetStudioSettings(uint32_t scope,const LumeStudioSettings* s) {
   try {
-    if(s&&s->size!=sizeof(*s))return 0;
+    if(s&&s->size!=sizeof(*s)&&s->size!=LumeStudioSettingsV1Size&&s->size!=LumeStudioSettingsV2Size)return 0;
     {std::lock_guard<std::mutex> lock(g_studioMutex);
      if(!s){if(!g_studioSettings.erase(scope))return 1;}
      else{
-       const auto next=lume_studio_shape::Sanitized(*s);auto& current=g_studioSettings[scope];
+       auto supplied=LumeStudioSettingsDefaults;
+       std::memcpy(&supplied,s,s->size);
+       const auto next=lume_studio_shape::Sanitized(supplied);auto& current=g_studioSettings[scope];
        if(std::memcmp(&current,&next,sizeof(next))==0)return 1;
        current=next;
      }}

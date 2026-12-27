@@ -1,10 +1,10 @@
 import {settingsFrame,settingsSelect,settingsGroup,syncSettingsSelect,settingsReset,syncSettingsControlBusy} from './settings-frame.js';
-import {glassSettingsSection} from './glass-settings.js';
+import {glassSettingsSection,glassMaterialValue} from './glass-settings.js';
 import {escapeHTML,toggle} from './dom.js';
 import {t} from './localization.js';
 import {organizerDisplayedEnabled} from './state.js';
 import {settingsRange,syncSettingsRange} from './settings-range.js';
-const materials=()=>[['liquid-glass',t('液态玻璃','Liquid glass')],['frosted-glass',t('磨砂玻璃','Frosted glass')],['acrylic',t('亚克力材质','Acrylic')],['none',t('无材质','No material')]];
+const materials=()=>[['liquid-glass',t('液态玻璃','Liquid glass')],['frosted-glass',t('磨砂玻璃','Frosted glass')],['blur-glass',t('毛玻璃','Blur glass')],['acrylic',t('亚克力材质','Acrylic')],['none',t('无材质','No material')]];
 export function organizerStatus(state){
   if(state.organizerStatus==='saving')return typeof state.organizerPending==='boolean'
     ? state.organizerPending?t('正在开启...','Starting...'):t('正在关闭...','Stopping...')
@@ -45,7 +45,7 @@ export function organizerPage(state,tab='settings'){
       <input type="text" class="organizer-title-input" data-organizer-title-input
         aria-label="${escapeHTML(t('收纳名称','Collection name'))}" maxlength="160" hidden>
     </div>`,t('名称','Name'))+
-    settingsGroup(`<div class="setting-row"><label for="organizer-material">${t('材质设置','Material')}</label>${settingsSelect('organizer-material',t('材质设置','Material'),p.material,materials(),disabled)}</div>`,t('材质','Material'))+
+    settingsGroup(`<div class="setting-row"><label for="organizer-material">${t('材质设置','Material')}</label>${settingsSelect('organizer-material',t('材质设置','Material'),glassMaterialValue('organizer',p.material),materials(),disabled)}</div>`,t('材质','Material'))+
     glassSettingsSection('organizer')+
     settingsGroup(
     `<div class="setting-row">${settingsRange('organizer-icon-scale',t('图标大小','Icon size'),p.iconScale??70,50,120,'%',disabled,'organizer','iconScale')}</div>`+
@@ -154,7 +154,7 @@ export function syncOrganizerControls(root,state){
   root.querySelectorAll('[data-organizer-pending]').forEach(label=>{
     label.textContent=disabled?organizerStatus(state):'';label.hidden=!disabled;
   });
-  syncSettingsSelect(root,'organizer-material',state.organizer.material,materials(),disabled);
+  syncSettingsSelect(root,'organizer-material',glassMaterialValue('organizer',state.organizer.material),materials(),disabled);
   const title=root.querySelector('[data-organizer-title]');
   if(title) {
     if(title.textContent!==state.organizer.title)title.textContent=state.organizer.title;

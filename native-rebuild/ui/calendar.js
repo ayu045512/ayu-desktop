@@ -1,12 +1,12 @@
 import {escapeHTML as h} from './dom.js';
 import {settingsFrame,settingsGroup,settingsSelect,syncSettingsControlBusy,syncSettingsSelect,settingsReset} from './settings-frame.js';
 import {settingsWidgetSize,syncWidgetSize} from './settings-range.js';
-import {glassSettingsSection} from './glass-settings.js';
+import {glassSettingsSection,glassMaterialValue} from './glass-settings.js';
 import {t} from './localization.js';
 
 const themes=()=>[['spacious',t('样式一','Style 1')],['split',t('样式二','Style 2')],['todo',t('样式三','Style 3')],['island',t('样式四','Style 4')],['tile',t('样式五','Style 5')],['grid',t('样式六','Style 6')],['countdown',t('样式七','Style 7')],['remaining',t('样式八','Style 8')]];
 const calendarDefaultWidth=theme=>theme==='todo'?820:['tile','grid','countdown','remaining'].includes(theme)?190:400;
-const materials=()=>[['solid',t('普通','Standard')],['liquid-glass',t('液态玻璃','Liquid glass')],['frosted-glass',t('磨砂玻璃','Frosted glass')],['acrylic',t('亚克力材质','Acrylic')],['none',t('无材质','No material')]];
+const materials=()=>[['solid',t('普通','Standard')],['liquid-glass',t('液态玻璃','Liquid glass')],['frosted-glass',t('磨砂玻璃','Frosted glass')],['blur-glass',t('毛玻璃','Blur glass')],['acrylic',t('亚克力材质','Acrylic')],['none',t('无材质','No material')]];
 const stageNote=state=>t('日程仅保存在本机。阿虞运行时会按设置弹出提醒，关闭日历仍可提醒；从托盘退出阿虞桌面后不再提醒。日程编辑表单和提醒窗当前使用纯色显示。','Events are stored only on this device. Reminders work while ayu is running, even with the calendar closed. Exiting ayu from the tray stops reminders. Event forms and reminder windows currently use solid colors. ')+({
   'native-ready':t('日历原生玻璃材质已启用。','Native calendar glass is enabled.'),'native-starting':t('正在准备日历材质。','Preparing the calendar material.'),
   'transparent-fallback':t('日历当前使用兼容材质。','Calendar is using a compatible material.'),inactive:t('启用日历后加载材质。','The material loads when the calendar is enabled.'),
@@ -41,7 +41,7 @@ export function calendarPage(state,tab='settings') {
   const body=tab==='settings' ?
     settingsGroup(`<div class="setting-row"><label for="calendar-theme">${t('日历样式','Calendar style')}</label>${settingsSelect('calendar-theme',t('日历样式','Calendar style'),p.theme,themes(),disabled)}</div>`+
       `<div class="setting-row">${settingsWidgetSize('calendar-size',p.width??defaultWidth,defaultWidth,disabled,'calendar')}</div>`+
-      `<div class="setting-row"><label for="calendar-material">${t('材质设置','Material')}</label>${settingsSelect('calendar-material',t('材质设置','Material'),p.material,materials(),disabled)}</div>`,t('外观','Appearance'))+
+      `<div class="setting-row"><label for="calendar-material">${t('材质设置','Material')}</label>${settingsSelect('calendar-material',t('材质设置','Material'),glassMaterialValue('calendar',p.material),materials(),disabled)}</div>`,t('外观','Appearance'))+
     glassSettingsSection('calendar')+
     settingsGroup(colorControl('panelColor',t('组件颜色','Component color'),p.panelColor??'#2c2c2e',disabled)+
     colorControl('textColor',t('文字颜色','Text color'),p.textColor,disabled)+colorControl('highlightColor',t('强调颜色','Accent color'),p.highlightColor,disabled),t('颜色','Colors'))+
@@ -57,7 +57,7 @@ export function syncCalendarControls(root,state) {
     button.setAttribute('aria-checked',String(state.calendar.enabled));button.disabled=disabled;
   });
   syncSettingsSelect(root,'calendar-theme',state.calendar.theme,themes(),disabled);
-  syncSettingsSelect(root,'calendar-material',state.calendar.material,materials(),disabled);
+  syncSettingsSelect(root,'calendar-material',glassMaterialValue('calendar',state.calendar.material),materials(),disabled);
   const defaultWidth=calendarDefaultWidth(state.calendar.theme||'spacious');
   syncWidgetSize(root,'calendar-size',state.calendar.width??defaultWidth,defaultWidth,disabled);
   for(const key of ['panelColor','textColor','highlightColor']) {

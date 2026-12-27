@@ -22,8 +22,11 @@ public:
     void SetMaterialSelectionHandler(MaterialSelectionHandler);
     void SetGlassHandlers(std::function<void(uint32_t,uint32_t)> copy,std::function<void()> changed);
     uint32_t SelectedGlassScope()const;
+    uint32_t GlassScopeForWindow(HWND source)const;
     // Native menus and the settings page target the checklist they represent.
     std::optional<std::wstring> HandleMaterialSelection(ui::PageCommand, HWND source);
+    // Global glass theme: all current and retained instances; preserves enabled state.
+    bool ApplyThemeMaterial(ui::PageCommand);
     std::optional<std::wstring> HandlePage(ui::PageCommand);
     // The settings page's 组件颜色: a colour picker over owner.
     std::wstring EditColor(HWND owner);

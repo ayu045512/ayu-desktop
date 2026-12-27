@@ -24,7 +24,7 @@
 #include <string>
 
 namespace lume::shell {
-enum class ManagerPage { Home,Clock,Calendar,Performance,Almanac,Weather,Organizer,Icons,Taskbar,MinimizeAnimation,ApplicationSettings,Account,Music,MusicDesktop,Radial,Dock,TodayTodo,DynamicIsland,Spectrum,Pomodoro,Countdown,Moments,About };
+enum class ManagerPage { Home,Clock,Calendar,Performance,Almanac,Weather,Organizer,Icons,Taskbar,MinimizeAnimation,ApplicationSettings,Account,Music,MusicDesktop,Radial,Dock,TodayTodo,DynamicIsland,Spectrum,Pomodoro,Countdown,Moments,About,CanvasRing,CanvasSystem,CanvasSteam,CanvasContainer,CanvasGameCover };
 struct DesktopApplicationOptions {
     // Explicit paths are required. Production resolves them in RunDesktopApplication;
     // same-process verification supplies paths below its own build-artifacts folder.
@@ -77,8 +77,15 @@ struct DesktopApplicationOptions {
     bool startupProbe=false;
     // Keep the retired player available only to its isolated legacy fixtures.
     bool verificationBuiltInMusic=false;
+    // Opt-in manual preview: real desktop layer, isolated profile and all
+    // other verification-mode protections remain active. Never set by release entry.
+    bool verificationLiveDesktopLayer=false;
+    bool verificationMountedCanvasRenderer=false;
+    bool verificationLegacyVisualMirror=false; // explicit isolated manual preview only
     std::wstring readyScript;
     std::function<void(const std::wstring&)> onMessage;
+    // Isolated injected-update tests may have no Explorer notification area.
+    bool verificationTraylessUpdateLoop=false;
 };
 class DesktopApplication final {
 public:

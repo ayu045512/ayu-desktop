@@ -1,5 +1,6 @@
 #include "platform/windows/edition.h"
 #include "platform/windows/dynamic_island/island_window.h"
+#include "platform/windows/widget_ui/widget_hover_settings.h"
 #include "platform/windows/dynamic_island/compact_widgets.h"
 #include "platform/windows/dynamic_island/island_performance_card.h"
 #include "platform/windows/dynamic_island/island_clock_card.h"
@@ -31,6 +32,7 @@
 #include "platform/windows/dock/frame_clock.h"
 #include "platform/windows/widget_ui/LumeWidgetMenu.h"
 #include "platform/windows/material/acrylic_background.h"
+#include "platform/windows/material/selection_outline.h"
 #include "platform/windows/material/widget_material_runtime.h"
 #include <objidl.h>
 #include <gdiplus.h>
@@ -232,8 +234,8 @@ struct SpringParameters { float stiffness, damping; };
 SpringParameters MotionParameters(int axis, const IslandDisplay& display) {
     static constexpr float stiffness[6] = {210,260,300,170,260,230};
     static constexpr float damping[6] = {21,24,34,24,30,30};
-    const float rate=display.animationSpeed==IslandAnimationSpeed::Slow?.55f:
-        display.animationSpeed==IslandAnimationSpeed::Fast?1.75f:1.f;
+    const float rate=(display.animationSpeed==IslandAnimationSpeed::Slow?.55f:
+        display.animationSpeed==IslandAnimationSpeed::Fast?1.75f:1.f)*widget_hover::Rate(glass_scope::DynamicIsland);
     const float bounce=axis<2?(display.bounce==IslandBounce::Subtle?1.25f:
         display.bounce==IslandBounce::Bouncy?.64f:1.f):1.f;
     return {stiffness[axis]*rate*rate,damping[axis]*rate*bounce};
@@ -492,11 +494,11 @@ struct IslandWindow::Impl {
             height.target=Workspace()?size.height:ExpandedHeight;
         }
         else if (HasMedia()) {
-            width.target = CompactWidth + (hovered ? HoverGrowWidth : 0);
-            height.target = CompactHeight + (hovered ? HoverGrowHeight : 0);
+            width.target = CompactWidth + (hovered ? widget_hover::WholeAmount(glass_scope::DynamicIsland,HoverGrowWidth) : 0);
+            height.target = CompactHeight + (hovered ? widget_hover::WholeAmount(glass_scope::DynamicIsland,HoverGrowHeight) : 0);
         } else {
-            width.target = IdleWidth + (hovered ? HoverGrowWidth * .5f : 0);
-            height.target = IdleHeight + (hovered ? HoverGrowHeight * .5f : 0);
+            width.target = IdleWidth + (hovered ? widget_hover::WholeAmount(glass_scope::DynamicIsland,HoverGrowWidth*.5f) : 0);
+            height.target = IdleHeight + (hovered ? widget_hover::WholeAmount(glass_scope::DynamicIsland,HoverGrowHeight*.5f) : 0);
         }
         if(!expanded&&!notice&&HasCompactWidgets()){
             width.target=260.f;height.target=36.f;
@@ -595,7 +597,7 @@ struct IslandWindow::Impl {
     std::vector<Motion> trajectory;
     LONGLONG trajectoryStart = 0;
     float trajectoryTargets[6]{};
-    IslandAnimationSpeed trajectorySpeed=IslandAnimationSpeed::Normal;
+    IslandAnimationSpeed trajectorySpeed=IslandAnimationSpeed::Normal;uint32_t trajectoryHoverDuration=144;
     IslandBounce trajectoryBounce=IslandBounce::Normal;
     Motion sampled{};
     std::vector<LumeMaterialKeyframe> keyframes;
@@ -653,7 +655,7 @@ struct IslandWindow::Impl {
         keyframes.clear();
         shapeFrames.clear();
         trajectoryStart = start;
-        trajectorySpeed=display.animationSpeed;trajectoryBounce=display.bounce;
+        trajectorySpeed=display.animationSpeed;trajectoryBounce=display.bounce;trajectoryHoverDuration=widget_hover::Get(glass_scope::DynamicIsland).duration;
         Spring work[6];
         Motion m{};
         for (int i = 0; i < 6; ++i) { work[i] = *s[i]; m.x[i] = work[i].x; m.v[i] = work[i].v; trajectoryTargets[i] = work[i].target; }
@@ -690,7 +692,7 @@ struct IslandWindow::Impl {
         bool untouched = !trajectory.empty();
         for (int i = 0; i < 6 && untouched; ++i) untouched = s[i]->x == sampled.x[i] && s[i]->v == sampled.v[i];
         if (untouched) SampleTrajectory(shownAt);
-        bool retarget = !untouched || trajectorySpeed!=display.animationSpeed || trajectoryBounce!=display.bounce;
+        bool retarget = !untouched || trajectorySpeed!=display.animationSpeed || trajectoryBounce!=display.bounce || trajectoryHoverDuration!=widget_hover::Get(glass_scope::DynamicIsland).duration;
         for (int i = 0; i < 6; ++i) retarget |= s[i]->target != trajectoryTargets[i];
         if (retarget) BuildTrajectory(shownAt);
         const bool done = TrajectoryIndex(shownAt) >= static_cast<double>(trajectory.size() - 1);
@@ -2686,6 +2688,16 @@ struct IslandWindow::Impl {
     }
 
     bool FinishShape() {
+        // Only the detached rounded capsule has a simple rectangular body.
+        // The attached/notched mask and tucked empty edge retain their shape.
+        const auto outline = selection_outline::Get();
+        if (hovered && shape.x <= 0.f && tuck.x < .05f && outline.mode != selection_outline::Mode::Off &&
+            drawnWidth > 3.f && drawnHeight > 3.f) {
+            const float corner = std::clamp(Radius()-1.f,0.f,std::min(drawnWidth,drawnHeight)*.5f-1.f);
+            canvas->Outline({1.f,1.f,drawnWidth-2.f,drawnHeight-2.f},corner,outline.colorA,
+                outline.mode==selection_outline::Mode::Solid?outline.colorA:outline.colorB,.88f,1.4f);
+        }
+
         if(!canvas->Finish(bitmap))return false;
         const auto scale=static_cast<float>(CanvasDpi())/96.f;
         if(shape.x<=0)return true;
@@ -3579,7 +3591,12 @@ struct IslandWindow::Impl {
             if(w==SPI_SETDESKWALLPAPER && self->Acrylic())InvalidateAcrylicWallpaper();
             break;
         case edition::Refresh:
-            if(!self->suppressed && self->visible)self->Place();
+            if(!self->suppressed && self->visible){
+                const float previousWidth=self->width.target,previousHeight=self->height.target;
+                self->Targets();
+                if(previousWidth!=self->width.target||previousHeight!=self->height.target)self->Animate();
+                else self->Place();
+            }
             return 0;
         case LumeAcrylicChangedMessage:
             if(self->Acrylic()&&!self->suppressed&&!self->animating)self->Place();
@@ -3795,3 +3812,4 @@ void IslandWindow::Settle() { impl_->Settle(); }
 namespace lume::platform::windows {
 std::shared_ptr<const WidgetBitmap> DecodeMediaArtwork(const std::string& value) { return DecodeArtwork(value); }
 }
+

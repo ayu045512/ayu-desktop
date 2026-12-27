@@ -2,10 +2,13 @@
 #include "platform/windows/material/acrylic_background.h"
 
 #include "platform/windows/material/glass_scope.h"
+#include "platform/windows/material/studio-shape.h"
 
 
 #include <algorithm>
+#include <array>
 #include <cmath>
+#include <optional>
 #include <map>
 #include <mutex>
 #include <utility>
@@ -26,7 +29,7 @@ int Channel(std::uint32_t pixel, unsigned shift) {
 struct PaintInputs { AcrylicSettings settings; std::uint64_t generation = 0; };
 bool Same(const AcrylicSettings& left, const AcrylicSettings& right) {
     return left.color == right.color && left.opacity == right.opacity && left.blur == right.blur &&
-        left.grain == right.grain && left.liquid==right.liquid;
+        left.grain == right.grain && left.liquid==right.liquid && left.diffuse==right.diffuse;
 }
 
 struct FrameKey {
@@ -49,7 +52,7 @@ public:
         std::lock_guard<std::mutex> lock(mutex_);
         if(settings)studio_[scope]=*settings;else studio_.erase(scope);
         ++generation_;
-        for(const auto& [window,entry]:windows_)if(scope==entry.scope||scope==glass_scope::KindOf(entry.scope))Repaint(window);
+        for(const auto& [window,entry]:windows_)if(scope==entry.scope||scope==glass_scope::KindOf(entry.scope)||(scope==glass_scope::Dock&&entry.scope==edition::LaunchpadScope))Repaint(window);
     }
     void Set(std::uint32_t scope, const AcrylicSettings* settings) {
         if (!scope) return;
@@ -66,7 +69,7 @@ public:
             settings_.erase(found);
         }
         for (const auto& [window, entry] : windows_)
-            if (scope == entry.scope || scope == glass_scope::KindOf(entry.scope)) Repaint(window);
+            if (scope == entry.scope || scope == glass_scope::KindOf(entry.scope) || (scope==glass_scope::Dock&&entry.scope==edition::LaunchpadScope)) Repaint(window);
     }
 
     void Forget(HWND window) {
@@ -89,7 +92,13 @@ public:
         windows_[window].scope = scope;
         inputs.settings = ResolveSettings(scope);
         const auto mode=reinterpret_cast<ULONG_PTR>(GetPropW(window,edition::SurfaceKey));
-        if (scope == edition::LaunchpadScope && mode!=2) {
+        const auto dockStudio=studio_.find(glass_scope::Dock);
+        if(scope==edition::LaunchpadScope&&dockStudio!=studio_.end()&&dockStudio->second.themeTintEnabled) {
+            // The launchpad is a Dock material surface. Explicit themes opt in
+            // to the Dock palette; the old edition-specific colour is retained
+            // until that opt-in, as are existing launchpad behavior and layout.
+            inputs.settings=mode==1?ResolveFrostedSettings(glass_scope::Dock):mode==2?ResolveLiquidSettings(glass_scope::Dock):ResolveSettings(glass_scope::Dock);
+        } else if (scope == edition::LaunchpadScope && mode!=2) {
             inputs.settings = AcrylicSettings{0x11283fu, 42, edition::blur.load(), 8};
         } else if(mode==1){
             inputs.settings=ResolveFrostedSettings(scope);
@@ -121,6 +130,23 @@ private:
     AcrylicSettings ResolveFrostedSettings(std::uint32_t scope) const {
         auto it=studio_.find(scope);if(it==studio_.end())it=studio_.find(glass_scope::KindOf(scope));
         const auto optical=it==studio_.end()?LumeStudioSettingsDefaults:it->second;
+        if(optical.blurGlassEnabled) {
+            // Compatibility glass is genuinely distinct: a softly diffuse
+            // translucent veil with separate colour/brightness/opacity and
+            // no grain. Windows composites the live desktop behind it; it
+            // never samples the screen or static wallpaper.
+            const float light=.45f+optical.blurGlassBrightness*.0095f;
+            const auto channel=[&](float value){return static_cast<unsigned>(std::round(std::clamp(value*light,0.f,255.f)));};
+            const auto color=(channel(optical.blurGlassRed)<<16)|(channel(optical.blurGlassGreen)<<8)|channel(optical.blurGlassBlue);
+            return AcrylicSettings{color,static_cast<unsigned>(std::round(100.f*optical.blurGlassOpacity)),static_cast<unsigned>(optical.blurGlassSoftness),0,false,optical,true};
+        }
+        if(optical.themeTintEnabled) {
+            const float brightness=optical.frostBrightness/50.f;
+            const auto channel=[&](float value){return static_cast<unsigned>(std::round(std::clamp(value*brightness,0.f,255.f)));};
+            const auto color=(channel(optical.tintRed)<<16)|(channel(optical.tintGreen)<<8)|channel(optical.tintBlue);
+            const float alpha=std::clamp(optical.themeOpacity*(100.f-optical.frostTint)/30.f,0.f,1.f);
+            return AcrylicSettings{color,static_cast<unsigned>(std::round(100.f*alpha)),static_cast<unsigned>(optical.frostBlur),24,false,optical};
+        }
         const unsigned base=static_cast<unsigned>(std::clamp(optical.frostBrightness*2.35f,0.f,235.f));
         return AcrylicSettings{(base<<16)|((base+9)<<8)|(base+20),
             static_cast<unsigned>(std::clamp(72.f-.62f*optical.frostTint,5.f,90.f)),
@@ -129,8 +155,15 @@ private:
     AcrylicSettings ResolveLiquidSettings(std::uint32_t scope) const {
         auto it=studio_.find(scope);if(it==studio_.end())it=studio_.find(glass_scope::KindOf(scope));
         const auto optical=it==studio_.end()?LumeStudioSettingsDefaults:it->second;
-        return AcrylicSettings{(static_cast<unsigned>(optical.tintRed)<<16)|(static_cast<unsigned>(optical.tintGreen)<<8)|static_cast<unsigned>(optical.tintBlue),
-            static_cast<unsigned>(std::clamp(3.f+optical.tintAlpha*17,3.f,20.f)),0,0,true,optical};
+        const auto style=lume_studio_shape::Sanitized(optical);
+        // Preserve a preset's original alpha at its legacy .84 tint setting,
+        // while allowing the tint control to reach fully transparent/opaque.
+        const float strength=style.tintAlpha;
+        const float opacity=style.themeTintEnabled?
+            (strength<=.84f?style.themeOpacity*strength/.84f:style.themeOpacity+(1.f-style.themeOpacity)*(strength-.84f)/.16f):
+            (.03f+.97f*strength);
+        return AcrylicSettings{(static_cast<unsigned>(style.tintRed)<<16)|(static_cast<unsigned>(style.tintGreen)<<8)|static_cast<unsigned>(style.tintBlue),
+            static_cast<unsigned>(std::round(100.f*std::clamp(opacity,0.f,1.f))),0,0,true,style};
     }
     AcrylicSettings ResolveSettings(std::uint32_t scope) const {
         auto found = settings_.find(scope);
@@ -156,6 +189,86 @@ AcrylicRuntime& Runtime() {
     return runtime;
 }
 
+// The compatibility renderer has no backdrop texture. It lights the actual
+// translucent material using an analytic, bounded signed-distance contour.
+// Every exposed control changes a real premultiplied pixel, not a dummy UI
+// state. Refraction index and background gap are intentionally not sampled.
+double RoundedDistance(double x,double y,double halfWidth,double halfHeight,double radius,double cutout) {
+    const double dx=std::abs(x)-(halfWidth-radius),dy=std::abs(y)-(halfHeight-radius);
+    const double outer=dx>0&&dy>0?std::hypot(dx,dy):std::max(dx,dy);
+    double d=outer-radius;
+    if(cutout>0)d=std::max(d,cutout-std::hypot(x,y));
+    return d;
+}
+double Smooth01(double value) {
+    const double t=std::clamp(value,0.,1.);return t*t*(3.-2.*t);
+}
+struct LiquidLighting {
+    double shade=0,dispersion=0,alpha=0;
+};
+struct LiquidProfile {
+    LumeStudioSettings o;
+    double dpi,halfWidth,halfHeight,radius,cutout;
+    double angleSin,angleCos,softness,edgeSoftness,thickness,glareWidth,fresnelWidth,shadowWidth;
+    // Smooth profile tables are generated once per changed pane, not once
+    // per pixel. The cached pane can be reused throughout animation/movement;
+    // the high-resolution Dock path remains bounded and avoids trig/pow/exp.
+    static constexpr size_t Steps=256;
+    using Curve=std::array<float,Steps+1>;
+    Curve angular{},glareCurve{},fresnelCurve{},darkCurve{},shadowCurve{};
+    static double Read(const Curve& curve,double value){
+        const double scaled=std::clamp(value,0.,1.)*Steps;
+        const size_t i=std::min(Steps-1,static_cast<size_t>(scaled));
+        return curve[i]+(curve[i+1]-curve[i])*(scaled-i);
+    }
+    LiquidProfile(const LumeStudioSettings& settings,double scale,double hw,double hh,double r,double inner):
+        o(lume_studio_shape::Sanitized(settings)),dpi(scale),halfWidth(hw),halfHeight(hh),radius(r),cutout(inner),
+        angleSin(std::sin(o.glareAngle*.017453292519943295)),angleCos(std::cos(o.glareAngle*.017453292519943295)),
+        softness((o.blurRadius-1.)*.12),edgeSoftness(o.blurEdge?1.25+softness*.38:0.),
+        thickness(std::max(1.,double(o.refThickness))+edgeSoftness),
+        glareWidth(.7+o.refThickness*(.15+.85*o.glareRange/100.)+softness*.72+edgeSoftness),
+        fresnelWidth(.65+o.refThickness*(.12+.88*o.fresnelRange/100.)+softness*.38+edgeSoftness),
+        shadowWidth(std::max(2.,double(o.shadowExpand))) {
+        for(size_t i=0;i<=Steps;++i){
+            const double t=static_cast<double>(i)/Steps;
+            angular[i]=static_cast<float>(std::pow(t,.35+o.glareConvergence*.042));
+            glareCurve[i]=static_cast<float>(std::pow(1.-t,.55+o.glareHardness*.044));
+            fresnelCurve[i]=static_cast<float>(std::pow(1.-t,.6+o.fresnelHardness*.042));
+            darkCurve[i]=static_cast<float>(std::pow(1.-t,.3+o.darkEdgeFade*.038));
+            shadowCurve[i]=static_cast<float>(std::exp(-12.*t));
+        }
+    }
+    LiquidLighting At(double x,double y,double distance) const {
+        const double depth=std::max(0.,-distance/dpi);
+        const double nx=x/std::max(1.,halfWidth),ny=y/std::max(1.,halfHeight);
+        const double norm=std::max(.001,std::sqrt(nx*nx+ny*ny));
+        double facing=std::clamp((nx*angleSin-ny*angleCos)/norm,-1.,1.);
+        // The same curve responds around the annular cutout as at the outer edge.
+        if(cutout>0&&std::hypot(x,y)-cutout<std::min(halfWidth-std::abs(x),halfHeight-std::abs(y)))facing=-facing;
+        const double direction=.08+.92*(facing>=0?Read(angular,facing):o.glareOppositeFactor*.01*Read(angular,-facing));
+        const double glareFall=Read(glareCurve,depth/glareWidth);
+        const double glare=glareFall*direction*o.glareFactor*.66/(1.+softness*.02);
+        const double fresnelFall=Read(fresnelCurve,depth/fresnelWidth);
+        const double fresnel=fresnelFall*o.fresnelFactor*.6;
+        const double edge=std::max(0.,1.-depth/thickness);
+        const double dispersion=edge*edge*o.refDispersion*.7*(.25+.75*facing);
+        // A distinct inner dark contour: width in DIP, angular coverage,
+        // fade exponent, softness and lighting mixture all act independently.
+        const double darkWidth=o.darkEdgeWidth;
+        const double darkSoft=.35+o.darkEdgeSoftness+edgeSoftness*.5;
+        const double coverage=o.darkEdgeRange<=0?0.:Smooth01((o.darkEdgeRange*.02-(facing+1.)+darkSoft*.03)/std::max(.04,darkSoft*.15));
+        const double contour=darkWidth>0?Read(darkCurve,depth/(darkWidth+darkSoft))*coverage:0.;
+        const double dark=contour*o.darkEdgeFactor*.72*(1.-o.darkEdgeLighting*.0075*(facing*.5+.5));
+        // Window bounds never expand or darken ordinary desktop/background
+        // pixels: the shadow is a directional *inner* material shadow.
+        const double shifted=RoundedDistance(x-o.shadowX*dpi,y+o.shadowY*dpi,halfWidth,halfHeight,radius,cutout);
+        const double shadowDepth=std::max(0.,-shifted/dpi);
+        const double shadow=o.shadowFactor*.43*Read(shadowCurve,shadowDepth/(shadowWidth*.33*12.));
+        const double alpha=std::min(44.,(glare+fresnel)*.34+dark*.20+shadow*.18);
+        return {glare+fresnel-dark-shadow,dispersion,alpha};
+    }
+};
+
 WidgetBitmap DrawPane(const FrameKey& key) {
     auto frame = WidgetBitmap{};
     const auto scale = std::min(1.0, key.rasterLimit / std::max(key.width, key.height));
@@ -170,6 +283,8 @@ WidgetBitmap DrawPane(const FrameKey& key) {
     const double halfWidth = key.width / 2, halfHeight = key.height / 2;
     const double radius = std::clamp<double>(key.radius * key.scale / 96.0, 0, std::min(halfWidth, halfHeight));
     const double cutout = std::clamp<double>(key.innerRadius * key.scale / 96.0, 0, radius);
+    std::optional<LiquidProfile> liquid;
+    if(key.settings.liquid)liquid.emplace(key.settings.optics,key.scale/96.,halfWidth,halfHeight,radius,cutout);
     for (unsigned y = 0; y < frame.height; ++y) {
         const double localY = (y + .5) * key.height / frame.height;
         const double dy = std::abs(localY - halfHeight) - (halfHeight - radius);
@@ -181,29 +296,21 @@ WidgetBitmap DrawPane(const FrameKey& key) {
             if (cutout > 0) distance = std::max(distance, cutout - std::hypot(localX - halfWidth, localY - halfHeight));
             const double coverage = std::clamp(.5 - distance * scale, 0.0, 1.0);
             if (coverage <= 0) continue;
-            int rim=0;double dispersion=0;
-            if(key.settings.liquid){
-                const auto& o=key.settings.optics;
-                const double band=std::max(2.,double(o.refThickness));
-                const double t=std::clamp(1.+distance/band,0.,1.);
-                const double nx=(localX-halfWidth)/halfWidth,ny=(localY-halfHeight)/halfHeight;
-                dispersion=o.refDispersion*t*.32;
-                const double angle=o.glareAngle*.01745329252;
-                const double light=std::clamp((nx*std::sin(angle)-ny*std::cos(angle))*.5+.5,0.,1.);
-                rim=static_cast<int>(t*t*(o.glareFactor*(.18+light*.72)+o.fresnelFactor*.6)-
-                    o.darkEdgeFactor*t*(1.-t)*2.5);
-            }
+            const auto lighting=liquid?liquid->At(localX-halfWidth,localY-halfHeight,distance):LiquidLighting{};
             // A deterministic grayscale grain keeps the texture still while dragging.
             auto seed = (x + 23) * 0x45d9f3bu ^ (y + 57) * 0x9e3779b9u;
             seed = (seed ^ (seed >> 16)) * 0x45d9f3bu;
             const int grain = (static_cast<int>(seed >> 25) - 64) * softenedGrain / 320;
+            const double diffuseSoftness=key.settings.blur/100.;
+            const double diffuseHaze=key.settings.diffuse?(1.-localY/key.height)*18.*diffuseSoftness-8.*(1.-diffuseSoftness):0.;
             const int highlight = distance >= -1.5 && key.settings.opacity > 0 ?
                 static_cast<int>(std::lround(15 * (1.0 - localY / key.height))) : 0;
-            const int edgeAlpha=key.settings.liquid?std::clamp(std::abs(rim),0,44):0;
-            const int alpha=static_cast<int>(std::lround(coverage*(tintAlpha+edgeAlpha)));
+            const int edgeAlpha=key.settings.liquid?static_cast<int>(lighting.alpha*(key.settings.optics.themeTintEnabled?std::max(.14f,key.settings.optics.themeOpacity):1.f)):0;
+            const int diffuseRim=key.settings.diffuse?static_cast<int>(std::round(std::exp(-std::abs(distance)/(.9+diffuseSoftness*2.6))*12.*key.settings.opacity/100.)):0;
+            const int alpha=std::clamp(static_cast<int>(std::lround(coverage*(tintAlpha+edgeAlpha+diffuseRim))),0,255);
             const auto channel = [&](unsigned offset) {
                 const int color = Channel(tint,offset);
-                return (std::clamp(color + grain + highlight + rim + static_cast<int>((offset==16?1.:offset==0?-1.:0.)*dispersion), 0, 255) * alpha + 127) / 255;
+                return (std::clamp(color + grain + highlight + static_cast<int>(std::lround(lighting.shade)) + static_cast<int>(diffuseHaze) + static_cast<int>(std::lround((offset==16?1.:offset==0?-1.:0.)*lighting.dispersion)), 0, 255) * alpha + 127) / 255;
             };
             frame.pixels[static_cast<std::size_t>(y) * frame.width + x] = Bgr(channel(16), channel(8), channel(0), alpha);
         }

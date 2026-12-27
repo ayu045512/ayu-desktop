@@ -1,10 +1,10 @@
 import {escapeHTML as h,toggle} from './dom.js';
 import {settingsFrame,settingsSelect,syncSettingsSelect,settingsReset,settingsGroup} from './settings-frame.js';
 import {settingsRange,syncSettingsRange,settingsWidgetSize,syncWidgetSize} from './settings-range.js';
-import {glassSettingsSection} from './glass-settings.js';
+import {glassSettingsSection,glassMaterialValue} from './glass-settings.js';
 import {t} from './localization.js';
 
-const materials=()=>[['liquid-glass',t('液态玻璃','Liquid glass')],['frosted-glass',t('磨砂玻璃','Frosted glass')],['acrylic',t('亚克力材质','Acrylic')],['none',t('无材质','No material')]];
+const materials=()=>[['liquid-glass',t('液态玻璃','Liquid glass')],['frosted-glass',t('磨砂玻璃','Frosted glass')],['blur-glass',t('毛玻璃','Blur glass')],['acrylic',t('亚克力材质','Acrylic')],['none',t('无材质','No material')]];
 // 样式一 is a 400×190 strip by default, 样式二 a 190×190 square by default; either can be resized.
 export const momentsStyles=()=>[['1',t('样式一','Style 1')],['2',t('样式二','Style 2')]];
 const momentsDefaultWidth=style=>style==='2'?190:400;
@@ -57,7 +57,7 @@ export function momentsPage(state,tab='settings'){
     settingsGroup(
       `<div class="setting-row"><label for="moments-style">${t('时光样式','Style')}</label>${settingsSelect('moments-style',t('时光样式','Style'),p.style||'1',momentsStyles(),disabled)}</div>`+
       `<div class="setting-row">${settingsWidgetSize('moments-size',p.width??defaultWidth,defaultWidth,disabled,'moments')}</div>`+
-      `<div class="setting-row"><label for="moments-material">${t('材质设置','Material')}</label>${settingsSelect('moments-material',t('材质设置','Material'),p.material,materials(),disabled)}</div>`,
+      `<div class="setting-row"><label for="moments-material">${t('材质设置','Material')}</label>${settingsSelect('moments-material',t('材质设置','Material'),glassMaterialValue('moments',p.material),materials(),disabled)}</div>`,
       t('外观','Appearance'))+
     glassSettingsSection('moments')+
     settingsReset('moments-reset',disabled):
@@ -90,7 +90,7 @@ export function syncMomentsControls(root,state){
   syncSettingsSelect(root,'moments-style',p.style||'1',momentsStyles(),disabled);
   const defaultWidth=momentsDefaultWidth(p.style||'1');
   syncWidgetSize(root,'moments-size',p.width??defaultWidth,defaultWidth,disabled);
-  syncSettingsSelect(root,'moments-material',p.material,materials(),disabled);
+  syncSettingsSelect(root,'moments-material',glassMaterialValue('moments',p.material),materials(),disabled);
   const reset=root.querySelector('[data-action="moments-reset"]');if(reset)reset.disabled=disabled;
   const status=root.querySelector('[data-settings-scope="moments"] .status');
   if(status){status.textContent=momentsStatus(state);status.hidden=!status.textContent;

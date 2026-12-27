@@ -4,6 +4,7 @@
 #include "platform/windows/clock/clock_window_bounds.h"
 #include "platform/windows/clock/clock_renderer.h"
 #include "platform/windows/material/acrylic_foreground.h"
+#include "platform/windows/material/selection_outline.h"
 #include "platform/windows/widget_ui/StdAfx.h"
 #include "platform/windows/widget_ui/LumeWidgetMenu.h"
 #include "platform/windows/widget_ui/LumeWidgetColorPicker.h"
@@ -23,6 +24,9 @@ constexpr UINT_PTR kRefreshTimer=1;
 constexpr UINT_PTR kSnapTimer=2;
 constexpr UINT_PTR kDragSnapTimer=3;
 constexpr UINT kRefreshDpi=WM_APP+0x471;
+bool ClockHoverAllowed(const clock::Appearance& look){
+    return look.material==clock::kMaterialNone||look.material==clock::kMaterialAcrylic||edition::DrawnGlass(look.material==clock::kMaterialFrosted);
+}
 // HWND_BOTTOM alone can put the clock behind Explorer's opaque desktop host.
 // Insert immediately above that host, below ordinary application windows.
 void ShowAtDesktopLevel(HWND window) { desktop_level::Place(window,true); }
@@ -51,6 +55,7 @@ bool NativeClockWindow::Configure(clock::Style style,const clock::Appearance& ap
     const auto oldAppearance=appearance_;
     const auto oldStyle=style_;
     appearance_=appearance;
+    if(window_)hoverMotion_.ConfigureScope(window_,ClockHoverAllowed(appearance_),glassScope_);
     style_=style;
     if(window_&&(appearance_.locked||resize_)){
         dragging_=false;resize_.reset();
@@ -58,7 +63,7 @@ bool NativeClockWindow::Configure(clock::Style style,const clock::Appearance& ap
         ClearSnapGuides();
     }
     if (window_ && !suspended_ && !Paint()) {
-        appearance_=oldAppearance; style_=oldStyle;
+        appearance_=oldAppearance; style_=oldStyle;hoverMotion_.ConfigureScope(window_,ClockHoverAllowed(appearance_),glassScope_);
         return false;
     }
     if (style_!=oldStyle) ArmRefreshTimer();
@@ -80,10 +85,11 @@ bool NativeClockWindow::Start() {
     if(!window_) { renderer_.reset(); return false; }
     if(!window_layer::Register(window_,window_layer::Kind::Desktop)){Stop();return false;}
     window_layer::KeepShowDesktopIntent(window_);
-    SetPropW(window_,widget_snap::Capability,reinterpret_cast<HANDLE>(1));
+    widget_layers::SetScope(window_,glassScope_);SetPropW(window_,widget_snap::Capability,reinterpret_cast<HANDLE>(1));
     dragSnap_.Bind(window_);
     dpi_=GetDpiForWindow(window_);
     if(!dpi_) dpi_=96;
+    hoverMotion_.ConfigureScope(window_,ClockHoverAllowed(appearance_),glassScope_);hoverMotion_.Reset(window_);
     if(!Paint()) { Stop(); return false; }
     ShowAtDesktopLevel(window_);
     ArmRefreshTimer();
@@ -91,6 +97,8 @@ bool NativeClockWindow::Start() {
 }
 
 void NativeClockWindow::Stop() {
+    hoverMotion_.Reset(window_);hoverRedrawPending_=false;
+    selectionHot_=false;
     ClearSnapGuides();
     if(window_) {
         const HWND closing=window_;
@@ -115,7 +123,7 @@ void NativeClockWindow::ClearSnapGuides() {
 }
 void NativeClockWindow::Suspend() {
     if(!window_ || suspended_) return;
-    dragging_=false;resize_.reset();if(GetCapture()==window_)ReleaseCapture();
+    dragging_=false;resize_.reset();selectionHot_=false;hoverMotion_.Reset(window_);hoverRedrawPending_=false;if(GetCapture()==window_)ReleaseCapture();
     ClearSnapGuides();widget_snap::SetEdges(window_,0);
     suspended_=true;
     ForgetAcrylicWindow(window_);
@@ -132,6 +140,7 @@ void NativeClockWindow::Resume() {
     renderer_=std::make_unique<ClockRenderer>();
     if(!renderer_->Initialize()) { renderer_.reset(); return; }
     suspended_=false;
+    hoverMotion_.ConfigureScope(window_,ClockHoverAllowed(appearance_),glassScope_);hoverMotion_.Reset(window_);
     if(!Paint()) { suspended_=true; ForgetAcrylicWindow(window_);acrylicCanvas_.reset();acrylicBackground_={};renderer_.reset();return; }
     ShowAtDesktopLevel(window_);
     ArmRefreshTimer();
@@ -165,6 +174,7 @@ POINT NativeClockWindow::Constrain(POINT position,SIZE size) const {
 }
 
 bool NativeClockWindow::Paint() {
+    hoverMotion_.SyncScope(window_,ClockHoverAllowed(appearance_),glassScope_);
     if(!window_ || !renderer_ || suspended_) return false;
     SYSTEMTIME time{}; GetLocalTime(&time);
     ClockBitmap bitmap;
@@ -173,7 +183,8 @@ bool NativeClockWindow::Paint() {
     if(edition::DrawnGlass(look.material==clock::kMaterialFrosted) && look.material!=clock::kMaterialNone)look.material=clock::kMaterialAcrylic;
     const bool acrylic=look.material==clock::kMaterialAcrylic;
     renderer_->SetGlassScope(glassScope_);
-    if(!renderer_->Render(style_,look,time,dpi_,bitmap,true)) return false;
+    const float presentation=dragging_||resize_||menuOpen_?1.f:hoverMotion_.Scale();
+    if(!renderer_->Render(style_,look,time,dpi_,bitmap,true,selectionHot_||dragging_||resize_.has_value(),presentation)) return false;
     const auto guides=snapEdges_|dragSnap_.Edges();
     widget_snap::DrawBitmapEdges(bitmap.pixels,bitmap.width,bitmap.height,guides,static_cast<unsigned>(std::max(1,MulDiv(2,static_cast<int>(dpi_),96))));
     widget_snap::SetEdges(window_,guides);
@@ -187,12 +198,17 @@ bool NativeClockWindow::Paint() {
     if(acrylic) {
         if(!acrylicCanvas_) acrylicCanvas_=std::make_unique<WidgetCanvas>();
         BlendAcrylicBehind(*acrylicCanvas_,acrylicBackground_,bitmap.pixels,bitmap.width,bitmap.height,
-            dpi_,window_,glassScope_,bitmap.cornerRadius,&position);
+            dpi_,window_,glassScope_,bitmap.cornerRadius,&position,presentation);
     } else if(acrylicCanvas_) {
         ForgetAcrylicWindow(window_);
         acrylicCanvas_.reset();
         acrylicBackground_ = {};
     }
+    bool success=false;
+    if(legacyVisualSink&&legacyVisualSink->Eligible(window_)){
+        success=legacySurface_.Present(window_,bitmap,&position);
+    }else{
+    legacySurface_.Release();
     BITMAPINFO info{}; info.bmiHeader.biSize=sizeof(BITMAPINFOHEADER);
     info.bmiHeader.biWidth=size.cx; info.bmiHeader.biHeight=-size.cy;
     info.bmiHeader.biPlanes=1; info.bmiHeader.biBitCount=32; info.bmiHeader.biCompression=BI_RGB;
@@ -200,7 +216,6 @@ bool NativeClockWindow::Paint() {
     HDC memory=CreateCompatibleDC(screen);
     void* pixels=nullptr;
     HBITMAP dib=CreateDIBSection(screen,&info,DIB_RGB_COLORS,&pixels,nullptr,0);
-    bool success=false;
     if(memory && dib && pixels) {
         std::memcpy(pixels,bitmap.pixels.data(),bitmap.pixels.size()*4);
         const HGDIOBJ previous=SelectObject(memory,dib);
@@ -212,10 +227,11 @@ bool NativeClockWindow::Paint() {
     if(dib) DeleteObject(dib);
     if(memory) DeleteDC(memory);
     if(screen) ReleaseDC(nullptr,screen);
+    }
     if(success) {
         size_=size;
         contentOffset_={bitmap.originX,bitmap.originY};
-        cornerRadius_=bitmap.cornerRadius;
+        cornerRadius_=bitmap.cornerRadius;if(window_layer::ContentVisible(window_))hoverRedrawPending_=false;
         UpdateMaterial(bitmap.cornerRadius);
     }
     return success;
@@ -402,6 +418,37 @@ LRESULT CALLBACK NativeClockWindow::WindowProc(HWND window,UINT message,WPARAM w
         if(!self->suspended_&&IsWindowVisible(window)) desktop_level::Place(window,false);
         return 0;
     }
+    if(message==hover_card::RedrawMessage()){
+        if(self->hoverRedrawPending_&&!self->suspended_&&window_layer::ContentVisible(window))self->Paint();
+        return 0;
+    }
+    if(message==WM_WINDOWPOSCHANGED||message==window_layer::ContentVisibilityMessage()){
+        if(!window_layer::ContentVisible(window)||self->suspended_){
+            if(self->hoverMotion_.Reset(window))self->hoverRedrawPending_=true;
+            self->selectionHot_=false;
+        }else if(self->hoverRedrawPending_)PostMessageW(window,hover_card::RedrawMessage(),0,0);
+        if(message==window_layer::ContentVisibilityMessage())return 0;
+    }
+    if(message==WM_SETTINGCHANGE&&self->hoverMotion_.ConfigureScope(window,ClockHoverAllowed(self->appearance_),self->glassScope_)&&
+        !self->suspended_&&window_layer::ContentVisible(window))self->Paint();
+    if(!self->suspended_&&window_layer::ContentVisible(window)){
+        if(message==WM_MOUSEMOVE&&!self->selectionHot_){
+            TRACKMOUSEEVENT track{sizeof(track),TME_LEAVE,window,0};
+            if(TrackMouseEvent(&track)){
+                self->selectionHot_=true;
+                const bool immediate=self->hoverMotion_.Aim(window,true);
+                if(immediate||selection_outline::Get().mode!=selection_outline::Mode::Off)self->Paint();
+            }
+        }else if(message==WM_MOUSELEAVE&&self->selectionHot_){
+            self->selectionHot_=false;
+            const bool immediate=self->hoverMotion_.Aim(window,false);
+            if(immediate||selection_outline::Get().mode!=selection_outline::Mode::Off)self->Paint();
+        }else if(message==WM_LBUTTONDOWN||message==WM_LBUTTONDBLCLK||message==WM_CONTEXTMENU){
+            if(self->hoverMotion_.Aim(window,true,true))self->Paint();
+        }else if(message==WM_LBUTTONUP||message==WM_CAPTURECHANGED){
+            if(self->hoverMotion_.Aim(window,self->selectionHot_))self->Paint();
+        }
+    }
     switch(message) {
     case widget_snap::CancelMessage: {
         const auto edges=self->snapEdges_|self->dragSnap_.Edges();
@@ -422,6 +469,10 @@ LRESULT CALLBACK NativeClockWindow::WindowProc(HWND window,UINT message,WPARAM w
     case WM_MOUSEACTIVATE: desktop_level::Select(window);return MA_ACTIVATE;
     case WM_ERASEBKGND: return 1;
     case WM_TIMER:
+        if(wparam==hover_card::Timer){
+            if(!window_layer::ContentVisible(window)||self->suspended_){if(self->hoverMotion_.Reset(window))self->hoverRedrawPending_=true;return 0;}
+            if(self->hoverMotion_.Step(window))self->Paint();return 0;
+        }
         if(wparam==kDragSnapTimer){KillTimer(window,kDragSnapTimer);self->dragSnap_.Clear();self->Paint();return 0;}
         if(wparam==kSnapTimer){KillTimer(window,kSnapTimer);self->snapEdges_=0;self->snapSource_=nullptr;self->Paint();return 0;}
         if(wparam==kRefreshTimer) { KillTimer(window,kRefreshTimer); self->Paint(); self->ArmRefreshTimer(); }
@@ -469,6 +520,7 @@ LRESULT CALLBACK NativeClockWindow::WindowProc(HWND window,UINT message,WPARAM w
             self->dragging_=true; SetCapture(window);
         }
         return 0;
+    case WM_MOUSELEAVE: break;
     case WM_MOUSEMOVE:
         if(self->resize_&&GetCapture()==window) {
             self->PreviewResize({GET_X_LPARAM(lparam),GET_Y_LPARAM(lparam)});return 0;
@@ -520,13 +572,14 @@ LRESULT CALLBACK NativeClockWindow::WindowProc(HWND window,UINT message,WPARAM w
     }
     case WM_CLOSE: self->Dispatch({clock::ActionType::Enable,0}); return 0;
     case WM_NCDESTROY:
+        self->legacySurface_.Release();
         ForgetAcrylicWindow(window);
         self->resize_.reset();
         desktop_level::Forget(window);
         KillTimer(window,kRefreshTimer);
         KillTimer(window,kSnapTimer);
         KillTimer(window,kDragSnapTimer);self->dragSnap_.Clear();
-        RemovePropW(window,widget_snap::Capability);
+        widget_layers::Remove(window);RemovePropW(window,widget_snap::Capability);
         RemovePropW(window,widget_snap::ActiveEdges);
         SetWindowLongPtrW(window,GWLP_USERDATA,0);
         self->window_=nullptr;
@@ -536,3 +589,6 @@ LRESULT CALLBACK NativeClockWindow::WindowProc(HWND window,UINT message,WPARAM w
     return DefWindowProcW(window,message,wparam,lparam);
 }
 } // namespace lume::platform::windows
+
+
+

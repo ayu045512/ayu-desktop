@@ -1,0 +1,73 @@
+/* These widgets use the same catalog card as the older components. All
+   custom layout is scoped to the secondary settings page. */
+.canvas-settings-content{display:grid;gap:12px;min-width:0}
+.canvas-settings-content .canvas-settings-note,.canvas-settings-content .canvas-settings-empty{margin:4px 0 8px;font-size:12px;line-height:1.55;opacity:.77}
+.canvas-settings-content .canvas-settings-error{margin:0;padding:8px 10px;color:#de645d;font-size:13px}
+.canvas-settings-content .canvas-settings-actions{display:flex;align-items:center;flex-wrap:wrap;gap:8px;margin:8px 0}
+.canvas-settings-content .canvas-settings-input{min-height:32px;max-width:100%;box-sizing:border-box;padding:5px 8px;font:inherit;color:inherit;background:color-mix(in srgb,currentColor 7%,transparent);border:1px solid color-mix(in srgb,currentColor 17%,transparent);border-radius:7px}
+.canvas-settings-content .canvas-settings-input:focus-visible,.canvas-settings-content .canvas-op:focus-visible{outline:2px solid currentColor;outline-offset:2px}
+.canvas-settings-content .canvas-settings-input option{background:Canvas;color:CanvasText}
+.canvas-settings-content .canvas-op{display:inline-flex;align-items:center;justify-content:center;min-height:30px;padding:5px 10px;white-space:nowrap;cursor:pointer;color:inherit;border:1px solid color-mix(in srgb,currentColor 16%,transparent);border-radius:7px;background:color-mix(in srgb,currentColor 6%,transparent);font:inherit;font-size:12px}
+.canvas-settings-content .canvas-op:hover:not(:disabled),.canvas-settings-content .canvas-op[aria-pressed="true"]{background:color-mix(in srgb,currentColor 14%,transparent)}
+.canvas-settings-content .canvas-op:disabled{opacity:.45;cursor:default}
+.canvas-settings-content .canvas-op--compact{min-height:25px;padding:4px 6px;font-size:11px}
+.canvas-settings-content .canvas-name-control{display:flex;flex-wrap:wrap;gap:8px;align-items:center;justify-content:flex-end;min-width:0;flex:1}
+.canvas-settings-content .canvas-name-control input{width:190px;flex:1 1 110px}
+.canvas-settings-content .canvas-folder-value{min-width:0;max-width:56%;text-align:right}
+.canvas-settings-content .canvas-path{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:100%;font-size:11px;opacity:.72;line-height:1.4}
+.canvas-settings-content .canvas-settings-list{max-height:420px;overflow-y:auto;overflow-x:hidden;display:grid;gap:6px;padding:4px 1px;min-width:0}
+.canvas-settings-content .canvas-settings-row{display:flex;align-items:center;flex-wrap:wrap;gap:8px;padding:8px;min-width:0;border-radius:9px;background:color-mix(in srgb,currentColor 5%,transparent);border:1px solid color-mix(in srgb,currentColor 10%,transparent)}
+.canvas-settings-content .canvas-settings-row:hover{background:color-mix(in srgb,currentColor 8%,transparent)}
+.canvas-settings-content .canvas-settings-row--dimmed .canvas-list-text{opacity:.55}
+.canvas-settings-content .canvas-drag-grip{opacity:.54;font-size:14px;letter-spacing:-2px;cursor:grab;user-select:none;padding-right:2px}
+.canvas-settings-content .canvas-slot-number{font-size:12px;opacity:.68;font-variant-numeric:tabular-nums}
+.canvas-settings-content .canvas-list-text{flex:1 1 115px;min-width:0}
+.canvas-settings-content .canvas-list-text strong{display:block;max-width:100%;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-size:13px;font-weight:500}
+.canvas-settings-content .canvas-source-badge{opacity:.6;font-size:10px;white-space:nowrap}
+.canvas-settings-content .canvas-row-ops{display:flex;flex-wrap:wrap;align-items:center;gap:5px;margin-left:auto}
+.canvas-settings-content .canvas-cover-search{display:grid;gap:6px;font-size:13px;margin:10px 0}
+.canvas-settings-content .canvas-cover-game[hidden]{display:none!important}
+.canvas-settings-content .canvas-cover-instance:has([aria-pressed="true"]){border-color:var(--beauty-accent);background:color-mix(in srgb,var(--beauty-accent) 12%,transparent)}
+.canvas-settings-content .canvas-system-list{max-height:none;overflow:visible}
+.canvas-settings-content .canvas-system-select{flex:1 1 180px;min-width:0}
+.canvas-settings-content .canvas-system-select :is(.settings-choice,.canvas-system-choice){width:100%;min-width:0}
+.canvas-settings-content .canvas-system-select .settings-choice__trigger{width:100%;min-width:0}
+.canvas-settings-content .canvas-settings-counts{font-size:13px;opacity:.84}
+.canvas-settings-content .canvas-geometry-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(100px,1fr));gap:9px}
+.canvas-settings-content .canvas-geometry-field{display:grid;gap:5px;font-size:12px}
+.canvas-settings-content .canvas-geometry-field input{width:100%;text-align:start}
+.canvas-settings-content .canvas-layout-actions,.canvas-settings-content .canvas-style-actions{margin:0}
+.canvas-settings-content .canvas-style-actions{justify-content:flex-end;gap:6px}
+.canvas-settings-content .canvas-style-actions .canvas-op[aria-pressed="true"]{box-shadow:inset 0 0 0 1px color-mix(in srgb,currentColor 22%,transparent)}
+
+
+.canvas-settings-content .canvas-settings-list.canvas-online-results{max-height:min(300px,42vh);overflow-y:auto;overscroll-behavior-y:contain;}
+
+.canvas-settings-content .canvas-online-row{flex-wrap:nowrap;min-height:76px}
+.canvas-settings-content .canvas-online-row .canvas-list-text{flex:1 1 75px}
+.canvas-settings-content .canvas-online-row .canvas-row-ops{flex:0 0 auto;flex-wrap:nowrap}
+.canvas-settings-content .canvas-online-thumb{height:64px;width:43px;flex:none;border-radius:5px;overflow:hidden;display:grid;place-items:center;background:color-mix(in srgb,currentColor 8%,transparent);color:inherit}
+.canvas-settings-content .canvas-online-thumb[data-orientation="landscape"]{width:76px;height:43px}
+.canvas-settings-content .canvas-online-thumb img{width:100%;height:100%;object-fit:contain;display:block}
+.canvas-settings-content .canvas-online-thumb span{font-size:15px;opacity:.6}
+.canvas-settings-content .canvas-online-preview{text-align:center;padding:8px}
+.canvas-settings-content .canvas-online-preview img{display:block;max-width:min(100%,640px);max-height:min(440px,50vh);width:auto;height:auto;margin:8px auto;border-radius:6px}
+.canvas-settings-content .canvas-online-fallback{padding:12px;margin:10px 0;border:1px solid color-mix(in srgb,#db9352 70%,transparent);background:color-mix(in srgb,#db9352 10%,transparent);border-radius:9px}
+.canvas-settings-content .canvas-online-fallback h3{margin:0;font-size:14px}
+.canvas-settings-content .canvas-online-fallback strong{display:block;overflow-wrap:anywhere}
+@media(max-width:540px){.canvas-settings-content .canvas-online-row{flex-wrap:wrap}.canvas-settings-content .canvas-online-row .canvas-row-ops{margin-left:auto}}
+
+.canvas-settings-content dialog.canvas-online-fallback{margin:auto;max-width:min(92vw,500px);width:calc(100vw - 48px);box-sizing:border-box;padding:20px;color:inherit;background:Canvas;color:CanvasText;border-radius:12px;box-shadow:0 16px 48px #0006}
+.canvas-settings-content dialog.canvas-online-fallback::backdrop{background:#0006}
+
+[data-canvas-cover-appearance]{display:contents}
+[data-canvas-cover-appearance][hidden]{display:none!important}
+.canvas-settings-content .canvas-cover-online{padding-top:8px;margin-top:8px;border-top:1px solid color-mix(in srgb,currentColor 15%,transparent)}
+.canvas-cover-instance [data-canvas-op="deleteInstance"]{color:#e9a5a5}
+.canvas-cover-delete-confirm{max-width:min(420px,92vw);box-sizing:border-box;margin:auto;padding:20px;border-radius:12px;border:1px solid #555;background:Canvas;color:CanvasText;box-shadow:0 16px 48px #0006}
+.canvas-cover-delete-confirm::backdrop{background:#0006}
+.canvas-cover-delete-confirm h3{margin:0 0 10px}
+.canvas-cover-delete-confirm p{font-size:13px;line-height:1.6}
+.canvas-cover-confirm-actions{display:flex;justify-content:flex-end;gap:8px}
+.canvas-cover-confirm-actions button{padding:7px 14px;cursor:pointer}
+.canvas-cover-confirm-actions [data-cover-delete-accept]{color:#fff;background:#9b3636}

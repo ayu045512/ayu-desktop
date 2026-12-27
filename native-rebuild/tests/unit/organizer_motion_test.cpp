@@ -7,6 +7,8 @@
 // BMP 使用底行在前的 32 位 BGRA，将预乘透明像素正确合成到固定底色；
 // 图标是缓存的确定性文件夹/文档/应用测试素材，生产绘制仍复用现有图标回调。
 #include "platform/windows/organizer/organizer_motion.h"
+#include "platform/windows/widget_ui/widget_hover_settings.h"
+#include "platform/windows/material/selection_outline.h"
 #include "organizer_viewport_test.h"
 #include <windows.h>
 #include <objbase.h>
@@ -39,10 +41,10 @@ const OrganizerMotionCell& Cell(const OrganizerMotionFrame& frame,std::size_t in
     Check(found!=frame.cells.end(),"motion frame contains requested item");return *found;
 }
 WidgetBitmap Paint(const lume::organizer::Collection& collection,const OrganizerViewState& view,
-    const OrganizerMotionFrame* frame,unsigned dpi=96,const OrganizerImage& image={}){
+    const OrganizerMotionFrame* frame,unsigned dpi=96,const OrganizerImage& image={},std::optional<std::size_t> hover={}){
     WidgetCanvas canvas;WidgetBitmap result;
     Check(canvas.Begin(420,392,dpi),"real canvas begins");
-    DrawOrganizer(canvas,420,392,collection,{},image,view,frame);
+    DrawOrganizer(canvas,420,392,collection,hover,image,view,frame);
     Check(canvas.Finish(result),"real canvas finishes");return result;
 }
 std::size_t Difference(const WidgetBitmap& a,const WidgetBitmap& b,WidgetRect region,unsigned dpi){
@@ -511,20 +513,29 @@ void LayoutAndSelection(){
     const auto selected=Paint(collection,view,nullptr);
     Check(Difference(base,selected,original.cells[2].bounds,96)==0,"multi-selection does not highlight unselected cells");
     const auto r1=original.cells[1].bounds;
-    const unsigned x=static_cast<unsigned>(r1.x+4),y=static_cast<unsigned>(r1.y+r1.height/2);
-    const auto edge=selected.pixels[static_cast<std::size_t>(y)*selected.width+x];
-    // As on the Windows desktop, a selected icon sits on a tile covering its cell.
-    Check(edge!=base.pixels[static_cast<std::size_t>(y)*base.width+x],
-        "selection adds a desktop-style tile across the cell");
+    const WidgetRect mark{r1.x+r1.width-13,r1.y+6,13,18};
+    const WidgetRect label{r1.x,r1.y+58,r1.width,r1.height-58};
+    Check(Difference(base,selected,mark,96)>0&&Difference(base,selected,label,96)==0,
+        "selection keeps an accessible small check marker but no persistent glass tile");
+    Check(Difference(base,selected,{r1.x+1,r1.y+30,r1.width-2,24},96)==0,
+        "selection does not leave a colored plate behind the icon");
     view={};view.selected=1;const auto focused=Paint(collection,view,nullptr);
-    Check(focused.pixels[static_cast<std::size_t>(y)*focused.width+x]==edge,
-        "keyboard focus shows the same tile as selection");
-    WidgetBitmap hovered;
-    {WidgetCanvas canvas;Check(canvas.Begin(420,392,96),"hover canvas begins");
-     DrawOrganizer(canvas,420,392,collection,std::size_t{1},{},{},nullptr);Check(canvas.Finish(hovered),"hover canvas finishes");}
-    const auto tile=hovered.pixels[static_cast<std::size_t>(y)*hovered.width+x];
-    Check(tile!=base.pixels[static_cast<std::size_t>(y)*base.width+x]&&tile!=edge,
-        "hover shows a lighter tile than selection");
+    Check(Difference(selected,focused,r1,96)==0,"keyboard focus uses the same neutral selection check");
+    const auto savedOutline=selection_outline::Get();
+    selection_outline::Set({selection_outline::Mode::Off,0x00ff00,0xff00ff});
+    const auto hovered=Paint(collection,{},nullptr,96,{},std::size_t{1});
+    Check(Difference(base,hovered,{r1.x-2,r1.y-2,r1.width+4,55},96)>80,
+        "hover renders the raised neutral glass plaque even with outline off");
+    Check(Difference(base,hovered,label,96)>0&&Difference(base,hovered,original.cells[2].bounds,96)==0,
+        "hover card includes the permanent filename while the neighboring cell remains untouched");
+    selection_outline::Set({selection_outline::Mode::Solid,0x00ff00,0xff00ff});
+    const auto solid=Paint(collection,{},nullptr,96,{},std::size_t{1});
+    selection_outline::Set({selection_outline::Mode::Gradient,0x00ff00,0xff00ff});
+    const auto gradient=Paint(collection,{},nullptr,96,{},std::size_t{1});
+    Check(Difference(hovered,solid,{r1.x-7,r1.y-7,r1.width+14,63},96)>0&&
+          Difference(solid,gradient,{r1.x-7,r1.y-7,r1.width+14,63},96)>0,
+        "hover outline independently honors the Off, Solid and Gradient choices");
+    selection_outline::Set(savedOutline);
     view.selected.reset();Check(Paint(collection,view,nullptr).pixels==base.pixels,
         "clearing the last selection and focus restores the unselected pixels exactly");
 }
@@ -542,7 +553,7 @@ void Settle(OrganizerMotion& motion,const lume::organizer::Collection& collectio
             const auto& a=later.cells[j];const auto& b=stopped.cells[j];
             Check(a.index==b.index&&a.bounds.x==b.bounds.x&&a.bounds.y==b.bounds.y&&
                 a.bounds.width==b.bounds.width&&a.bounds.height==b.bounds.height&&a.scale==b.scale&&
-                a.lift==b.lift&&a.floating==b.floating,"inactive springs cannot hide subsequent coordinate changes");
+                a.lift==b.lift&&a.floating==b.floating&&a.highlight==b.highlight,"inactive springs cannot hide subsequent coordinate changes");
         }
     }
 }
@@ -618,18 +629,55 @@ void SpringsAndIdentity(){
     collection=Collection();
     Check(Same(Cell(motion.Update(collection,original,{}, {},"",{},0,false),0).bounds,original.cells[0].bounds),"new items start at their layout target");
 }
+void ScopedHover(){
+    auto collection=Collection();const auto layout=LayoutOrganizer(420,392,collection);
+    const auto r=layout.cells[1].bounds;const OrganizerPoint p{r.x+r.width/2,r.y+30.5f};
+    const auto slowScope=glass_scope::ForInstance(glass_scope::Organizer,2);
+    const auto fastScope=glass_scope::ForInstance(glass_scope::Organizer,3);
+    const widget_hover::Settings slow{40,50,300},fast{40,50,80},disabled{40,0,144};
+    widget_hover::Set(slowScope,&slow);widget_hover::Set(fastScope,&fast);
+    OrganizerMotion slowMotion,fastMotion;
+    const auto update=[&](OrganizerMotion& motion,uint32_t scope,float dt){
+        return Cell(motion.Update(collection,layout,p,{},"",{},dt,false,false,0,scope),1);
+    };
+    const auto a=update(slowMotion,slowScope,.016f),b=update(fastMotion,fastScope,.016f);
+    Check(b.scale>a.scale&&b.lift>a.lift,"hover duration changes actual first-frame speed");
+    for(int i=0;i<300;++i){update(slowMotion,slowScope,.016f);update(fastMotion,fastScope,.016f);}
+    const auto settled=update(slowMotion,slowScope,0);
+    Check(Near(settled.scale,1.08f)&&Near(settled.lift,1.7f)&&settled.highlight==1&&Same(settled.bounds,r),
+        "50 percent scales only hover amplitude, preserving highlight and cell bounds");
+    Check(!slowMotion.Active()&&!fastMotion.Active(),"both hover durations settle and stop frames");
+    widget_hover::Set(slowScope,&disabled);
+    for(int i=0;i<300;++i)update(slowMotion,slowScope,.016f);
+    const auto still=update(slowMotion,slowScope,0);
+    Check(still.scale==1&&still.lift==0&&still.highlight==1&&!slowMotion.Active(),"zero hover keeps visual highlighting but no magnification or lift");
+    Check(Near(update(fastMotion,fastScope,0).scale,1.08f),"another organizer host retains its own amplitude");
+    for(int i=0;i<300;++i)slowMotion.Update(collection,layout,p,{"item-1"},"item-1",{10,12},.016f,false,false,0,slowScope);
+    const auto dragged=Cell(slowMotion.Update(collection,layout,p,{"item-1"},"item-1",{10,12},0,false,false,0,slowScope),1);
+    Check(Near(dragged.scale,1.12f)&&Near(dragged.lift,5.f)&&Near(dragged.bounds.x,p.x-10)&&Near(dragged.bounds.y,p.y-12),
+        "zero hover does not alter dragged visual size, lift or pointer tracking");
+    widget_hover::Set(slowScope,nullptr);widget_hover::Set(fastScope,nullptr);
+}
 void HoverAndReduced(){
     auto collection=Collection();const auto layout=LayoutOrganizer(420,392,collection);
     const auto r=layout.cells[1].bounds;const OrganizerPoint center{r.x+r.width/2,r.y+30.5f};
     OrganizerMotion motion;motion.Update(collection,layout,{}, {},"",{},0,false);
-    motion.Update(collection,layout,center,{},"",{},.016f,false);Settle(motion,collection,layout,center);
+    const auto intermediate=motion.Update(collection,layout,center,{},"",{},.016f,false);
+    Check(Cell(intermediate,1).highlight>0&&Cell(intermediate,1).highlight<1&&motion.Active(),
+        "hover begins with a finite eased plaque animation");
+    Settle(motion,collection,layout,center);
     const auto frame=motion.Update(collection,layout,center,{},"",{},0,false);
-    Check(Cell(frame,1).scale>=1.25f&&Cell(frame,1).scale<=1.30f&&Near(Cell(frame,1).lift,5),"hover center scales prominently and lifts five DIP");
-    Check(Cell(frame,0).scale>1&&Cell(frame,0).scale<Cell(frame,1).scale,"neighbor magnification falls off with distance");
+    Check(Near(Cell(frame,1).scale,1.16f)&&Near(Cell(frame,1).lift,3.4f)&&Cell(frame,1).highlight==1,
+        "hovered cell scales perceptibly, lifts with the storage-box motion and fully raises its glass");
+    Check(Cell(frame,0).scale==1&&Cell(frame,0).lift==0&&Cell(frame,0).highlight==0,
+        "neighbor cells do not magnify or follow the pointer");
     Check(Same(Cell(frame,1).bounds,r),"hover leaves cell geometry untouched");
     for(unsigned i=0;i<300;++i)motion.Update(collection,layout,OrganizerPoint{center.x+.1f,center.y}, {},"",{},1.f/120,false);
     const auto nearby=motion.Update(collection,layout,OrganizerPoint{center.x+.1f,center.y}, {},"",{},0,false);
-    Check(std::abs(Cell(nearby,1).scale-Cell(frame,1).scale)<.002f,"distance response is continuous for sub-DIP pointer motion");
+    Check(Near(Cell(nearby,1).scale,Cell(frame,1).scale)&&Cell(nearby,1).highlight==1,"same cell is stable across nearby pointer motion");
+    motion.Update(collection,layout,{}, {},"",{},.016f,false);Settle(motion,collection,layout);
+    const auto idle=motion.Update(collection,layout,{}, {},"",{},0,false);
+    Check(Cell(idle,1).scale==1&&Cell(idle,1).lift==0&&Cell(idle,1).highlight==0&&!motion.Active(),"leaving hover settles exactly to neutral and stops frames");
     auto target=layout;target.cells[1].bounds.x+=100;
     const auto reduced=motion.Update(collection,target,center,{},"",{},.016f,true);
     Check(!motion.Active()&&Same(Cell(reduced,1).bounds,target.cells[1].bounds)&&
@@ -708,7 +756,7 @@ void HoverEdges(){
             Settle(motion,collection,layout,center);
             const auto frame=motion.Update(collection,layout,center,{},"",{},0,false);
             const auto& cell=Cell(frame,index);
-            Check(Near(cell.scale,1.28f)&&Near(cell.lift,5)&&Same(cell.bounds,r),
+            Check(Near(cell.scale,1.16f)&&Near(cell.lift,3.4f)&&Same(cell.bounds,r),
                 "edge handling preserves maximum hover scale and original cell geometry");
             const OrganizerImage image=[&](const auto& item){return item.id==collection.items[index].id?magenta:transparent;};
             const auto actual=Paint(collection,view,&frame,dpi,image);
@@ -763,11 +811,13 @@ void Pixels(){
         Check(Difference(base,magnified,r,dpi)>50,"hover changes real grid/list icon pixels at every DPI");
         const WidgetRect label=list?WidgetRect{r.x+45,r.y+10,r.width-76,22}:
             WidgetRect{r.x+3,r.y+58.5f,r.width-6,16};
-        Check(Difference(base,magnified,label,dpi)==0,"hover scaling and lift never move or collide with labels");
+        Check(Difference(base,magnified,label,dpi)>0,"full raised card and permanent filename animate together at every DPI");
+        for(const auto& neighbor:layout.cells)if(neighbor.index!=visible->index)
+            Check(Difference(base,magnified,neighbor.bounds,dpi)==0,"all adjacent item rectangles remain fixed and unpainted by the hover card");
         CheckClip(magnified,base,viewport,dpi);
         view.selection={2,5};
         const auto reduced=motion.Update(collection,layout,pointer,{},"",{},0,true);
-        Check(Paint(collection,view,&reduced,dpi,icon).pixels==Paint(collection,view,nullptr,dpi,icon).pixels,"reduced motion keeps static multi-selection pixels");
+        Check(Paint(collection,view,&reduced,dpi,icon).pixels==Paint(collection,view,nullptr,dpi,icon,visible->index).pixels,"reduced motion keeps static hover and multi-selection pixels without icon movement");
         view.selection.clear();
         frame=motion.Update(collection,layout,OrganizerPoint{viewport.x-22,viewport.y-20},{"item-0","item-1","item-2","item-3"},"item-0",{},.03f,false);
         frame.marquee=WidgetRect{viewport.x-50,viewport.y-50,viewport.width+100,viewport.height+100};
@@ -859,7 +909,7 @@ int main(int argc,char** argv){
         CompositeOver(0xff12ab34u,0xff204060u)==0xff12ab34u,
         "BMP compositing respects premultiplied transparent, half-alpha and opaque BGRA pixels");
     LayoutAndSelection();
-    PointerAndDrag();SpringsAndIdentity();HoverAndReduced();ExternalArrival();HoverEdges();Pixels();TabStrip();WrappedNames();
+    PointerAndDrag();SpringsAndIdentity();HoverAndReduced();ScopedHover();ExternalArrival();HoverEdges();Pixels();TabStrip();WrappedNames();
     IconSpacingAndNameVisibility();CollapsedHeader();AccentMarkers();FoldedHeaderContinuity();
     Check(VerifyOrganizerViewport(),"existing viewport pixels and hit tests pass without motion");
     if(capture)CaptureVisuals(std::filesystem::u8path(argv[2]));

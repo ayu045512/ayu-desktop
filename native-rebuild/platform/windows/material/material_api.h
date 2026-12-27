@@ -120,12 +120,23 @@ struct LumeStudioSettings {
     // 磨砂玻璃 (frosted 1) reads only these: how much of the wallpaper's
     // colour the pane takes on, how far it blurs, how light it is. 0..100.
     float frostTint,frostBlur,frostBrightness;
+    // Optional global theme styling, independent of older component controls.
+    // Opt-in preserves the existing optical path for old preferences.
+    uint32_t themeTintEnabled;
+    float themeOpacity; // 0..1, material only; content remains opaque.
+    // Separate diffuse blur-glass variant of the frosted transport; never
+    // introduces capture. Its individual controls do not affect old frosted.
+    uint32_t blurGlassEnabled;
+    float blurGlassRed,blurGlassGreen,blurGlassBlue;
+    float blurGlassOpacity,blurGlassSoftness,blurGlassBrightness;
 };
+inline constexpr uint32_t LumeStudioSettingsV1Size=offsetof(LumeStudioSettings,themeTintEnabled);
+inline constexpr uint32_t LumeStudioSettingsV2Size=offsetof(LumeStudioSettings,blurGlassEnabled);
 // The defaults of the liquid-glass-studio panel, except the dark edge strength
 // (30 here, 60 there).
 inline constexpr LumeStudioSettings LumeStudioSettingsDefaults={
     sizeof(LumeStudioSettings),20.f,1.4f,.05f,7.f,255.f,255.f,255.f,0.f,1.f,1u,
-    0.f,90.f,30.f,20.f,50.f,80.f,20.f,30.f,20.f,30.f,1.f,75.f,67.f,0.f,25.f,15.f,25.f,0.f,-10.f,70.f,60.f,50.f};
+    0.f,90.f,30.f,20.f,50.f,80.f,20.f,30.f,20.f,30.f,1.f,75.f,67.f,0.f,25.f,15.f,25.f,0.f,-10.f,70.f,60.f,50.f,0u,1.f,0u,205.f,219.f,228.f,.38f,85.f,60.f};
 // Null restores the defaults of the scope. Values outside the ranges above are
 // clamped. Returns 0 when the structure size is not understood. Any thread.
 using LumeMaterialSetStudioSettingsFn=int (__cdecl*)(uint32_t scope,const LumeStudioSettings*);

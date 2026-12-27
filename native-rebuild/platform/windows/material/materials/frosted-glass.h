@@ -175,7 +175,8 @@ float4 main(float4 position : SV_POSITION, float2 uv : TEXCOORD0) : SV_TARGET {
       * smoothstep(-0.65, 0.8, p.y / radius) * (1.0 - mask);
   if(optical.y<-.5)shadow=0;
   if (optical.x > 0.0) shadow = 0.0;
-  if (mask <= 0.0) return float4(0, 0, 0, shadow);
+  float themeOpacity = readability.w > 0.5 ? saturate(readability.z) : 1.0;
+  if (mask <= 0.0) return float4(0, 0, 0, shadow) * themeOpacity;
   float edge = 1.0 - smoothstep(0.0, 6.5 * scale, inside);
   float2 samplePoint = pane ? screenPoint : screenPoint + direction * edge * 2.8 * scale;
   // Contiguous bilinear Gaussian taps prevent fine desktop detail from
@@ -189,7 +190,8 @@ float4 main(float4 position : SV_POSITION, float2 uv : TEXCOORD0) : SV_TARGET {
   // and 1; all zero for the overlays of a liquid glass, which keep the
   // earlier frost.
   bool tinted = motion.w > 0.5;
-  if (tinted) spread = max(spread, lerp(1.0, 6.0, motion.y));
+  bool diffuse = readability.w > .5 && readability.x > .5;
+  if (tinted) spread = max(spread, diffuse ? lerp(5.0, 12.0, motion.y) : lerp(1.0, 6.0, motion.y));
   static const float weights[9] = {0.0474670, 0.0894924, 0.1388139, 0.1771513, 0.0941508,
       0.1771513, 0.1388139, 0.0894924, 0.0474670};
   static const float offsets[9] = {-7.408452, -5.432513, -3.456897, -1.481490, 0.0,
@@ -207,6 +209,7 @@ float4 main(float4 position : SV_POSITION, float2 uv : TEXCOORD0) : SV_TARGET {
   if (sum.a < 0.0001) return float4(0, 0, 0, 0);
   float3 soft = sum.rgb / sum.a;
   if (tinted) soft = frostTone(soft, ambientColor(screenPoint, soft), motion.xyz);
+  if (readability.w > 0.5) soft = lerp(soft, interaction.rgb, saturate(interaction.a));
   if (pane) {
     // Two frost families:
     //  - profiles 0-2 (desktop widgets, calendar editors, their inner panels and
@@ -220,9 +223,9 @@ float4 main(float4 position : SV_POSITION, float2 uv : TEXCOORD0) : SV_TARGET {
       color = tinted ? soft * 0.92 : soft * 0.486 + 0.045;
       float sheen = (1.0 - smoothstep(0.0, 14.0 * dpi, p.y + lensSize.y * 0.5)) * 0.05;
       color += sheen;
-      color = lerp(color, float3(1.0, 1.0, 1.0), paneBorder * 0.28);
+      color = lerp(color, float3(1.0, 1.0, 1.0), paneBorder * (diffuse ? .08 : .28));
       float dockAlpha = mask * saturate(sum.a);
-      return float4(saturate(color) * dockAlpha, dockAlpha + shadow * (1.0 - dockAlpha));
+      return float4(saturate(color) * dockAlpha, dockAlpha + shadow * (1.0 - dockAlpha)) * themeOpacity;
     } else {
       // Scale the backdrop, never add to it: an additive lift compresses the
       // channel differences and turns a blue wallpaper into neutral grey.
@@ -232,9 +235,9 @@ float4 main(float4 position : SV_POSITION, float2 uv : TEXCOORD0) : SV_TARGET {
     // strongest along the top edge.
     float topness = saturate(0.5 - p.y / max(lensSize.y, 1.0));
     if (tinted) color *= 0.97 + 0.06 * topness;
-    color = lerp(color, float3(1.0, 1.0, 1.0), paneBorder * (tinted ? 0.20 + 0.16 * topness : 0.10));
+    color = lerp(color, float3(1.0, 1.0, 1.0), paneBorder * (diffuse ? .08 : tinted ? 0.20 + 0.16 * topness : 0.10));
     float alpha = mask * saturate(sum.a);
-    return float4(saturate(color) * alpha, alpha + shadow * (1.0 - alpha));
+    return float4(saturate(color) * alpha, alpha + shadow * (1.0 - alpha)) * themeOpacity;
   }
   // Profile 3 (Dock, launchpad): no colour fringe or lower shade band at the rim.
   float softEdge = step(2.5, optical.y);
@@ -257,7 +260,7 @@ float4 main(float4 position : SV_POSITION, float2 uv : TEXCOORD0) : SV_TARGET {
   color += (rim * (0.025 + key * 0.52 + fill * 0.25) + halo * key * 0.08)
       * (0.75 + environmentLight * 0.5);
   float alpha = mask * saturate(sum.a);
-  return float4(saturate(color) * alpha, alpha + shadow * (1.0 - alpha));
+  return float4(saturate(color) * alpha, alpha + shadow * (1.0 - alpha)) * themeOpacity;
 }
 )";
 

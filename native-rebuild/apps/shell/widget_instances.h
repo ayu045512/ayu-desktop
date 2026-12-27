@@ -63,6 +63,11 @@ public:
             if (items_[index]) items_[index]->SetGlassScope(platform::windows::glass_scope::ForInstance(kind, static_cast<uint32_t>(index)));
     }
     // The scope of the widget the settings page shows.
+    uint32_t GlassScopeForWindow(HWND source) const {
+        if(source)for(std::size_t i=0;i<Limit;i++)if(items_[i]&&items_[i]->Handle()==source)
+            return platform::windows::glass_scope::ForInstance(glassKind_,static_cast<uint32_t>(i));
+        return SelectedGlassScope();
+    }
     uint32_t SelectedGlassScope() const {
         return platform::windows::glass_scope::ForInstance(glassKind_, static_cast<uint32_t>(Shown()));
     }

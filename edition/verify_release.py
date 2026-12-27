@@ -12,7 +12,7 @@ parser.add_argument("folder", type=Path)
 parser.add_argument("--private-marker", action="append", default=[])
 args = parser.parse_args()
 base = args.folder.resolve()
-prefix = "Ayu-Desktop-1.0.0"
+prefix = "Ayu-Desktop-1.0.1"
 exe, source = (base / f"{prefix}{suffix}" for suffix in ("-x64-Setup.exe", "-source.zip"))
 checksum = base / f"{prefix}-SHA256.txt"
 sha = lambda data: hashlib.sha256(data).hexdigest()
@@ -29,7 +29,7 @@ def local_build_markers():
     return [str(root),root.as_posix(),str(Path.home()),Path.home().as_posix()]
 binary_private=[p.encode(enc).lower() for p in local_build_markers() for enc in ("utf-8","utf-16le")]
 def inspect_owned_binary(name,data):
-    if name.casefold() in {"ayushell.exe","ayulauncher.exe","ayuiconhost.exe","ayuglass.dll","uninstall.exe"}:
+    if name.casefold() in {"ayushell.exe","ayulauncher.exe","ayuiconhost.exe","ayucanvasrenderer.exe","ayuglass.dll","uninstall.exe"}:
         assert not any(marker in data.lower() for marker in binary_private), "Build-machine path found in: "+name
 forbidden = {"data", "user-data", "profiles", ".ayu-history", "ayudesktoparchive", "ayushortcutbackups",
              "webview2userdata", "browserdata"}
@@ -61,7 +61,7 @@ with tempfile.TemporaryDirectory(prefix="ayu-release-audit-") as path:
             content=f.read_bytes(); inspect(name,content); inspect_owned_binary(name,content)
     for entry in retired:
         assert all((where + entry).casefold() not in names for where in ("ui/", "ui-recovery/"))
-    for needed in ("ayushell.exe", "uninstall.exe", "license.txt", "third-party.md", "privacy.md",
+    for needed in ("ayushell.exe", "ayucanvasrenderer.exe", "uninstall.exe", "license.txt", "third-party.md", "privacy.md",
                    "security.md", "user-guide.md"):
         assert needed in names, "Missing install document/component: " + needed
     print("PASS installer: extracted",len(names),"files; delivery hashes, absence of retired assets, private file checks")
@@ -77,7 +77,7 @@ with zipfile.ZipFile(source) as z:
         assert ("Ayu/native-rebuild/ui/"+entry).casefold() not in names
     for needed in ("README.md","BUILDING.md","RELEASING.md","CHANGELOG.md","LICENSE","THIRD-PARTY.md",
                    "PRIVACY.md","SECURITY.md","CONTRIBUTING.md",".github/workflows/windows.yml",
-                   "docs/USER-GUIDE.md","edition/package.py","edition/sign_release.ps1"):
+                   "docs/USER-GUIDE.md","docs/RELEASE-1.0.1.md","edition/package.py","edition/sign_release.ps1"):
         assert ("Ayu/"+needed).casefold() in names, "Missing source documentation: "+needed
     archives = {
         "TranslucentTB-2026.1-322e2b7395a5.zip":"2a3e6485f28468babe3bb3833c5e08f1f2287c265159cd6b5b14e0c2cea18c90",

@@ -4,6 +4,20 @@
 #include <string>
 
 namespace lume::shell {
+// Screenshot selection is an observation of the already-composited desktop, not
+// a game transition. Never remove the manager's WebView from that snapshot.
+// A recognized capture freezes only manager coverage; all other game policy
+// consumers retain their existing behavior.
+inline bool ManagerGameCovered(bool previous, bool gameInFront, HWND manager,
+    const platform::windows::window_layer::Context& state) {
+    if(state.screenshotCapture)return previous;
+    RECT bounds{},front{};
+    return gameInFront && manager && IsWindowVisible(manager) && state.foreground &&
+        platform::windows::window_layer::ForegroundCanOccludeContent(
+            static_cast<DWORD>(GetWindowLongPtrW(state.foreground,GWL_EXSTYLE))) &&
+        GetWindowRect(manager,&bounds) && GetWindowRect(state.foreground,&front) &&
+        platform::windows::window_layer::Covers(front,bounds);
+}
 // UI-thread transient state. Only query the executable when the foreground
 // identity changes. There is no scan of installed or running applications.
 class BalancedGamePolicy {

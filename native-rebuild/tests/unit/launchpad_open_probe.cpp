@@ -201,6 +201,7 @@ int main() {
     HWND host = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, wc.lpszClassName, L"", WS_POPUP, work.left, work.top,
                                 work.right - work.left, work.bottom - work.top, nullptr, nullptr, wc.hInstance, nullptr);
     CreateWindowExW(0, view.lpszClassName, L"", WS_CHILD, 0, 0, 1, 1, host, nullptr, wc.hInstance, nullptr);
+    lume::platform::windows::desktop_level::MarkFixtureDesktopHost(host);
     // LUME_PROBE_REAL: open over the real desktop so the glass samples real
     // sources; the probe then takes no screen samples (glass timing only).
     const bool real = getenv("LUME_PROBE_REAL") != nullptr;

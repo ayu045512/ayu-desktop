@@ -27,7 +27,7 @@ if ($Phase -eq 'VerifyTaskbar') {
     }
     exit 0
 }
-$allowed=@('AyuShell.exe','AyuIconHost.exe','AyuLauncher.exe','AyuGlass.dll','Uninstall.exe','Ayu-Desktop-1.0.0-x64-Setup.exe')
+$allowed=@('AyuShell.exe','AyuIconHost.exe','AyuLauncher.exe','AyuCanvasRenderer.exe','AyuGlass.dll','Uninstall.exe','Ayu-Desktop-1.0.1-x64-Setup.exe')
 if ((Split-Path -Leaf $resolved) -cnotin $allowed) { throw 'Unknown signing target' }
 Invoke-LumeCodeSignFile -Path $resolved -Context $context -Description 'Ayu Desktop' | Out-Host
 

@@ -226,6 +226,10 @@ OrganizerIconCache::~OrganizerIconCache()=default;
 bool OrganizerIconCache::SetPaths(const std::vector<std::wstring>& paths,Notify notify,unsigned pixelSize){return impl_->SetPaths(paths,std::move(notify),pixelSize);}
 bool OrganizerIconCache::RetryMissing(){return impl_->RetryMissing();}
 std::shared_ptr<const WidgetBitmap> OrganizerIconCache::Find(const std::wstring& path)const{return impl_->Find(path);}
+bool OrganizerIconCache::KnownMissing(const std::wstring& path)const{
+    std::lock_guard<std::mutex> lock(impl_->mutex);
+    const auto it=impl_->cache.find(path);return it!=impl_->cache.end()&&it->second.requestedSize==impl_->requestedSize&&!it->second.pixels;
+}
 std::size_t OrganizerIconCache::CachedPaths()const{std::lock_guard<std::mutex> lock(impl_->mutex);return impl_->cache.size();}
 void OrganizerIconCache::Suspend(){impl_->Suspend();}
 void OrganizerIconCache::Stop(){impl_->Stop();}

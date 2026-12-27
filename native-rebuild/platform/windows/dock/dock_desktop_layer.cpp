@@ -111,10 +111,11 @@ void DockDesktopLayer::Stop() {
 }
 void DockDesktopLayer::Request() {
     if (!pending_ && icons_ && (covered_ || IsWindowVisible(icons_) || IsWindowVisible(bar_) || window_layer::WantsDesktop(icons_)))
-        pending_ = PostMessageW(icons_, Message, 0, 0) != FALSE;
+        { desktop_level::Trace("dock.request",icons_,bar_);
+          pending_ = PostMessageW(icons_, Message, 0, 0) != FALSE; }
 }
 void CALLBACK DockDesktopLayer::Event(HWINEVENTHOOK hook, DWORD event, HWND window, LONG object,
-                                      LONG child, DWORD, DWORD) {
+                                      LONG child, DWORD, DWORD generated) {
     if (event >= EVENT_OBJECT_CREATE) {
         if (object != OBJID_WINDOW || child != CHILDID_SELF) return;
         // F11/borderless transitions can change the same foreground HWND's
@@ -129,8 +130,10 @@ void CALLBACK DockDesktopLayer::Event(HWINEVENTHOOK hook, DWORD event, HWND wind
         return;
     }
     for (auto* watcher : watchers)
-        if (std::find(watcher->hooks_.begin(), watcher->hooks_.end(), hook) != watcher->hooks_.end())
+        if (std::find(watcher->hooks_.begin(), watcher->hooks_.end(), hook) != watcher->hooks_.end()){
+            desktop_level::Trace("dock.event",window,watcher->icons_,event,generated,object,child);
             watcher->Request();
+        }
 }
 void DockDesktopLayer::KeepDesktopDock(bool resident, bool desktopOnly) {
     if (keepDesktopDock_ != resident) {
@@ -143,6 +146,8 @@ void DockDesktopLayer::KeepDesktopDock(bool resident, bool desktopOnly) {
 }
 void DockDesktopLayer::Place() {
     if (!icons_ || !bar_) return;
+    desktop_level::Trace("dock.place.begin",icons_,bar_);
+    desktop_level::TraceExit dockExit{"dock.place.end",icons_,bar_};
     if(foreground_windows::IsCaptureOverlay(GetForegroundWindow())){
         // Keep existing visibility/size and z-order. Raising a Dock here
         // would obscure the capture surface and could change what it sees.
@@ -179,7 +184,16 @@ void DockDesktopLayer::Place() {
         window_layer::Apply(bar_);
         return;
     }
+    const auto earlyBatch=[&]{
+        if(covered_||!IsWindowVisible(icons_)||!IsWindowVisible(bar_)||
+            window_layer::Suppressed(icons_)||window_layer::Suppressed(bar_))return;
+        const HWND exact=desktop_level::ForegroundIconHost(GetForegroundWindow(),nullptr);
+        if(exact&&(desktop_level::Above(exact,icons_)||desktop_level::Above(exact,bar_)))
+            desktop_level::detail::TryBatchForActualDesktop(exact);
+    };
+    earlyBatch();
     window_layer::RestoreDesktop(icons_);
+    earlyBatch();
     // The bar follows the icon root, including its minimized state. Its
     // application ceiling and visibility are restored as the same pair below.
     if (desktop_level::DesktopForeground() && !window_layer::Suppressed(icons_) && IsIconic(bar_))
@@ -191,6 +205,7 @@ void DockDesktopLayer::Place() {
         else if (fallback_) SetTimer(icons_, FallbackTimer, 1500, nullptr);
         else KillTimer(icons_, FallbackTimer);
     }
+    earlyBatch();
     const auto foreground = keepDesktopDock_?window_layer::ReadContext().foreground:nullptr;
     const HWND host=desktop_level::Host();
     // A desktop interaction can leave the shared Win+D latch set while an
@@ -198,7 +213,14 @@ void DockDesktopLayer::Place() {
     const bool desktopForeground = desktop_level::DesktopForeground(host) &&
         (!foreground || desktop_level::IsDesktopForegroundWindow(foreground, host) || OwnOverlay(foreground) ||
          !VisibleApplication(foreground));
+    // The real WorkerW can take foreground during the preceding context
+    // read while its foreground WinEvent remains delayed. Batch the covered
+    // visible families before the first independent Dock layer move.
+    if(!covered_&&desktopForeground&&host&&
+        (desktop_level::Above(host,icons_)||desktop_level::Above(host,bar_)))
+        desktop_level::detail::TryBatchForActualDesktop(host);
     const HWND ceiling=covered_?nullptr:ApplicationCeiling(host,desktopForeground);
+    desktop_level::Trace("dock.place.context",host,ceiling,0,0,0,0,desktopForeground);
     // Explorer destroys many child/IME HWNDs while navigating. A queued
     // destroy event no longer tells us whether its HWND was a top-level app.
     // Reconcile real changes, but never move an already-correct Dock pair:
@@ -267,11 +289,15 @@ void DockDesktopLayer::Place() {
         // such a window (a system overlay right above the desktop), and the
         // refused call would leave the Dock hidden. Retry against the desktop
         // host, then show it without a z-order request.
+        desktop_level::Trace("dock.icons.begin",icons_,anchor,0,0,0,0,flags);
         desktop_level::RequestPlacement(icons_,anchor,flags,host);
+        desktop_level::Trace("dock.icons.end",icons_,anchor);
     }
     {
         desktop_level::PlacementScope placement(bar_);
+        desktop_level::Trace("dock.bar.begin",bar_,icons_);
         SetWindowPos(bar_, icons_, 0, 0, 0, 0, Flags | SWP_SHOWWINDOW);
+        desktop_level::Trace("dock.bar.end",bar_,icons_);
     }
     desktop_level::KeepOwnedGlassBelow(bar_);
 }

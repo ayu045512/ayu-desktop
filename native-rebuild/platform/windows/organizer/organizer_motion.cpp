@@ -1,4 +1,5 @@
 #include "platform/windows/organizer/organizer_motion.h"
+#include "platform/windows/widget_ui/widget_hover_settings.h"
 #include <algorithm>
 #include <cmath>
 #include <unordered_set>
@@ -33,7 +34,7 @@ bool OrganizerMotion::Step(Spring& spring,float target,float dt,bool reducedMoti
 }
 const OrganizerMotionFrame& OrganizerMotion::Update(const organizer::Collection& collection,const OrganizerLayout& layout,
     const std::optional<OrganizerPoint>& pointer,const std::vector<std::string>& dragged,
-    std::string_view primary,OrganizerPoint offset,float dt,bool reducedMotion,bool external,std::size_t externalCount){
+    std::string_view primary,OrganizerPoint offset,float dt,bool reducedMotion,bool external,std::size_t externalCount,uint32_t hoverScope){
     // The collapsed title bar has no item surface. Discard expanded springs
     // and avoid rebuilding the complete item-ID set while it stays folded.
     if(layout.collapsed){Reset();return frame_;}
@@ -56,6 +57,12 @@ const OrganizerMotionFrame& OrganizerMotion::Update(const organizer::Collection&
         if(found!=group.end())std::rotate(group.begin(),found,found+1);
     }
     const bool dragging=!group.empty();
+    std::optional<std::size_t> hovered;
+    if(hasPointer&&!dragging&&!external&&Inside(layout.viewport,*pointer)){
+        for(const auto& cell:layout.cells)if(cell.index<collection.items.size()&&Inside(cell.bounds,*pointer)){
+            hovered=cell.index;break;
+        }
+    }
     const bool wasExternal=frame_.external;
     const auto previousCount=frame_.count;
     auto previousSlots=std::move(frame_.slots);
@@ -85,21 +92,14 @@ const OrganizerMotionFrame& OrganizerMotion::Update(const organizer::Collection&
                 const float horizontal=list?8.f:24.f,vertical=list?10.f:16.f;
                 initial.x.value=r.x+std::clamp(externalPointer_->x-center.x,-horizontal,horizontal);
                 initial.y.value=r.y+std::clamp(externalPointer_->y-center.y,-vertical,vertical);
-                initial.scale.value=.9f;
+                initial.scale.value=.9f;initial.dragScale=true;
             }
             found=items_.emplace(id,initial).first;
         }
         auto& item=found->second;
         const auto member=std::find(group.begin(),group.end(),id);
         const bool held=member!=group.end();
-        float influence=0;
-        if(!reducedMotion&&hasPointer&&!dragging&&!external&&Inside(layout.viewport,*pointer)){
-            const auto center=IconCenter(layout,collection,r);
-            const float radius=layout.collapsed?100.f:collection.layout==organizer::Layout::List?80.f:150.f;
-            const float distance=std::hypot(pointer->x-center.x,pointer->y-center.y);
-            const float t=std::clamp(1-distance/radius,0.f,1.f);
-            influence=t*t*(3-2*t);
-        }
+        const bool hot=hovered&&*hovered==cell.index;
         bool moving=false;
         if(held){
             frame_.slots.push_back(r);
@@ -122,11 +122,21 @@ const OrganizerMotionFrame& OrganizerMotion::Update(const organizer::Collection&
             if(!moving)item.floating=false;
         }
         item.dragging=held;
-        moving|=Step(item.scale,reducedMotion?1.f:held?1.12f:1+.28f*influence,dt,reducedMotion,.0002f);
-        moving|=Step(item.lift,reducedMotion?0.f:held?5.f:5*influence,dt,reducedMotion,.01f);
+        // Single-cell, subtle hover. Neighbor icons remain still, and the
+        // existing spring/timer settles both the plaque and icon without an
+        // idle repaint loop. Keep the original floating drag values.
+        if(held)item.dragScale=true;
+        const float hoverDt=dt*widget_hover::Rate(hoverScope);
+        const float scaleTarget=reducedMotion?1.f:held?1.12f:hot?widget_hover::ItemScale(hoverScope,1.16f):1.f;
+        const float liftTarget=reducedMotion?0.f:held?5.f:hot?widget_hover::ItemAmount(hoverScope,3.4f):0.f;
+        const bool scaleMoving=Step(item.scale,scaleTarget,item.dragScale?dt:hoverDt,reducedMotion,.0002f);
+        const bool liftMoving=Step(item.lift,liftTarget,item.dragScale?dt:hoverDt,reducedMotion,.01f);
+        if(!held&&!scaleMoving&&!liftMoving)item.dragScale=false;
+        moving|=scaleMoving||liftMoving;
+        moving|=Step(item.highlight,hot?1.f:0.f,hoverDt,reducedMotion,.001f);
         active_|=moving;
         const OrganizerMotionCell rendered{cell.index,{item.x.value,item.y.value,item.width.value,item.height.value},
-            item.scale.value,item.lift.value,item.floating};
+            item.scale.value,item.lift.value,item.floating,std::clamp(item.highlight.value,0.f,1.f)};
         if(held&&!item.floating)continue;
         if(item.floating)floating.push_back(rendered);else frame_.cells.push_back(rendered);
     }

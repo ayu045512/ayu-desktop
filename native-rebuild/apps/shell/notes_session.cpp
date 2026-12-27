@@ -286,6 +286,64 @@ struct NotesSession::Impl {
         applying = false;
         return ok;
     }
+    bool ApplyThemeMaterial(bool frosted, bool acrylic) {
+        if (stopped || applying) return false;
+        // Hidden legacy notes are intentionally not restored by the shell.
+        // Leave their files and lifecycle untouched if this is that session.
+        if (!restored) return true;
+        if (load == notes::LoadStatus::Failed) return false;
+        const auto setMaterial = [=](widget::Preferences &value) {
+            const bool changed = value.frosted != (frosted && !acrylic) ||
+                value.acrylic != acrylic || value.transparent || value.solid;
+            value.frosted = frosted && !acrylic;
+            value.acrylic = acrylic;
+            value.transparent = false;
+            value.solid = false;
+            return changed;
+        };
+        auto next = prefs;
+        const bool prefsChanged = setMaterial(next);
+        bool notesChanged = false;
+        for (const auto &item : state.desktopNotes) {
+            auto value = item.preferences;
+            notesChanged = setMaterial(value) || notesChanged;
+        }
+        if (!prefsChanged && !notesChanged) return true;
+        // Save the small default/preferences file first. Only commit the note
+        // layout if this succeeds; roll the preference file back if Commit
+        // fails. Note bodies, timestamps, IDs, geometry, pins and enabled flags
+        // stay intact.
+        auto candidate = notesChanged ? state : notes::NotesState{};
+        if (notesChanged) for (auto &item : candidate.desktopNotes) setMaterial(item.preferences);
+        applying = true;
+        struct ApplyingGuard { bool &value; ~ApplyingGuard() { value = false; } } guard{applying};
+        if (prefsChanged && !widgetStore.Save(options.widgetPath, next)) {
+            error = "save";
+            return false;
+        }
+        if (notesChanged && !Commit(std::move(candidate))) {
+            if (prefsChanged && !widgetStore.Save(options.widgetPath, prefs)) {
+                // Reflect the actual committed preferences if rollback fails.
+                prefs = next;
+                error = "rollback";
+            }
+            return false;
+        }
+        prefs = next;
+        if (error == "save" || error == "runtime" || error == "rollback") error.clear();
+        // Runtime(prefs) can open absent pinned notes. Configure only already
+        // open desktop windows, with their current bounds.
+        for (auto &[id, entry] : desktops) {
+            if (!entry || entry->preserve || !entry->window.IsOpen()) continue;
+            const auto item = std::find_if(state.desktopNotes.begin(), state.desktopNotes.end(),
+                [&](const auto &note) { return note.id == id; });
+            if (item == state.desktopNotes.end()) continue;
+            auto current = entry->window.Bounds();
+            setMaterial(current);
+            entry->window.Configure(current);
+        }
+        return true;
+    }
     std::wstring State(const char *result = "snapshot", const std::string &savedId = {}, bool saved = false) const {
         Json list = Json::array();
         for (const auto &note : state.notes)
@@ -308,7 +366,7 @@ struct NotesSession::Impl {
                           {"running", Running()},
                           {"windowOpen", page.IsOpen()},
                           {"locked", prefs.locked},
-                          {"material", prefs.frosted ? "frosted-glass" : "liquid-glass"},
+                          {"material", prefs.acrylic ? "acrylic" : prefs.frosted ? "frosted-glass" : "liquid-glass"},
                           {"loadStatus", loadStatus},
                           {"error", error},
                           {"pinnedId", state.pinnedId},
@@ -577,6 +635,11 @@ NotesSession::~NotesSession() = default;
 bool NotesSession::Restore() { return impl_->Restore(); }
 void NotesSession::SetMaterialSelectionHandler(NativeMaterialSelectionHandler handler) { impl_->materialSelection = std::move(handler); }
 std::optional<std::wstring> NotesSession::HandleMaterialSelection(const NativeMaterialRequest &request) { return impl_->HandleMaterialSelection(request); }
+bool NotesSession::ApplyThemeMaterial(bool frosted, bool acrylic) {
+    const bool ok = impl_->ApplyThemeMaterial(frosted, acrylic);
+    if (impl_->restored && !impl_->stopped && !impl_->applying) impl_->Broadcast();
+    return ok;
+}
 std::optional<std::vector<std::wstring>> NotesSession::HandleMessage(const std::wstring &message) {
     auto replies = impl_->HandleMessage(message);
     // Keep an open notes window current with changes made from the manager.

@@ -3,6 +3,7 @@
 #include "platform/windows/organizer/organizer_view.h"
 #include "platform/windows/organizer/organizer_icons.h"
 #include "platform/windows/widget_ui/LumeWidgetMenu.h"
+#include "platform/windows/widget_ui/widget_layer_order.h"
 #include "platform/windows/lume_window_ids.h"
 #include "unique_test_directory.h"
 #include "vendor/nlohmann/json.hpp"
@@ -197,6 +198,12 @@ void UnfoldFrames(const std::filesystem::path& item){
         const auto firstInk=HeaderInk(window);Check(firstInk.size()==foldedInk.size(),"header crop remains same size");
         std::size_t difference=0,inkCount=0;
         for(std::size_t i=0;i<firstInk.size();++i){difference+=firstInk[i]!=foldedInk[i];inkCount+=foldedInk[i]!=0;}
+        std::fprintf(stderr,"Header ink=%zu delta=%zu limit=%zu\n",inkCount,difference,std::max<std::size_t>(30,inkCount/12));
+        const int sampleW=std::min<LONG>(expanded.right,MulDiv(210,GetDpiForWindow(window),96));
+        auto extent=[&](const auto& ink){int n=0,l=10000,t=10000,r=0,b=0;for(size_t k=0;k<ink.size();++k)if(ink[k]){
+            ++n;const int x=static_cast<int>(k)%sampleW,y=static_cast<int>(k)/sampleW;l=std::min(l,x);t=std::min(t,y);r=std::max(r,x);b=std::max(b,y);}
+            std::fprintf(stderr,"Ink pixels %d extent %d,%d-%d,%d\n",n,l,t,r,b);};
+        extent(foldedInk);extent(firstInk);
         Check(inkCount>20&&difference<=std::max<std::size_t>(30,inkCount/12),
               "real grouped header glyphs do not jump on the first expansion frame");
         bool intermediate=false;const auto deadline=GetTickCount64()+1500;
@@ -420,6 +427,55 @@ OrganizerViewState GroupView(const organizer::State& state){
     for(std::size_t index=0;index<tabs.size();++index){view.tabs.push_back(OrganizerWide(tabs[index]->title));if(tabs[index]==active)view.activeTab=index;}
     return view;
 }
+unsigned organizerLayerMenuCount=0,organizerLayerChoice=0;
+LRESULT CALLBACK OrganizerLayerMenuFixture(int code,WPARAM wp,LPARAM lp){
+    if(code==HCBT_CREATEWND){
+        const auto created=reinterpret_cast<const CBT_CREATEWNDW*>(lp);
+        const auto cls=created&&created->lpcs?created->lpcs->lpszClass:nullptr;
+        if(cls&&!IS_INTRESOURCE(cls)&&lstrcmpW(cls,window_ids::WidgetMenuClass)==0){
+            const auto menu=reinterpret_cast<HWND>(wp);
+            PostMessageW(menu,WM_KEYDOWN,VK_HOME,0);
+            if(++organizerLayerMenuCount==1){
+                // Normal host menu: display, create, material, settings, lock,
+                // layer, close, archive operations and create group.
+                for(unsigned i=0;i<5;++i)PostMessageW(menu,WM_KEYDOWN,VK_DOWN,0);
+                PostMessageW(menu,WM_KEYDOWN,VK_RIGHT,0);
+            }else{
+                for(unsigned i=0;i<organizerLayerChoice;++i)PostMessageW(menu,WM_KEYDOWN,VK_DOWN,0);
+                PostMessageW(menu,WM_KEYDOWN,VK_RETURN,0);
+            }
+        }
+    }
+    return CallNextHookEx(nullptr,code,wp,lp);
+}
+void CALLBACK CancelOrganizerLayerMenu(HWND,UINT,UINT_PTR,DWORD){
+    EnumThreadWindows(GetCurrentThreadId(),[](HWND h,LPARAM)->BOOL{
+        wchar_t c[80]{};GetClassNameW(h,c,80);
+        if(lstrcmpW(c,window_ids::WidgetMenuClass)==0)PostMessageW(h,WM_KEYDOWN,VK_ESCAPE,0);
+        return TRUE;
+    },0);
+}
+void CheckOrganizerLayerMenu(HWND window){
+    using namespace widget_layers;
+    auto allowed=std::move(menuAllowed);auto apply=std::move(menuApply);
+    struct RestoreHooks{
+        std::function<bool(HWND)> allowed;std::function<bool(HWND,UINT)> apply;
+        ~RestoreHooks(){menuAllowed=std::move(allowed);menuApply=std::move(apply);}
+    } reset{std::move(allowed),std::move(apply)};
+    menuAllowed=[&](HWND owner){return owner==window&&AdjustableLegacy(owner,2);};
+    UINT observed=0;menuApply=[&](HWND owner,UINT command){if(owner!=window)return false;observed=command;return true;};
+    RECT r{};GetWindowRect(window,&r);
+    const UINT commands[]{Up,Down,Top,Bottom};
+    for(unsigned i=0;i<4;++i){
+        organizerLayerMenuCount=0;organizerLayerChoice=i;observed=0;
+        const HHOOK hook=SetWindowsHookExW(WH_CBT,OrganizerLayerMenuFixture,nullptr,GetCurrentThreadId());
+        Check(hook!=nullptr,"install private basket menu keyboard fixture");
+        const auto timer=SetTimer(nullptr,0,1200,CancelOrganizerLayerMenu);
+        const auto result=LumeWidgetMenu::ShowOrganizer(window,{r.left+10,r.top+12},false,false,false,false);
+        if(timer)KillTimer(nullptr,timer);UnhookWindowsHookEx(hook);
+        Check(result==0&&observed==commands[i]&&organizerLayerMenuCount==2,"real Organizer layer submenu dispatches each of four commands");
+    }
+}
 void GroupAndNewCollection(const std::filesystem::path& item){
     Files files;const std::string path="groups.json";auto state=Seed(item,520,400);
     state.collections.front().title="Tab 1";
@@ -475,6 +531,16 @@ void GroupAndNewCollection(const std::filesystem::path& item){
     Size(session.Handle(created.id),260,680,"new collection window uses the new defaults");
     Size(window,520,400,"creating a box does not resize the existing customized group");
     Check(Host(session).items.size()==1&&opened==0,"group folding, scrolling and creation retain original items without opening them");
+    namespace layers=widget_layers;
+    const auto newWindow=session.Handle(created.id);
+    Check(newWindow&&newWindow!=window&&layers::Scope(window)==glass_scope::ForInstance(glass_scope::Organizer,static_cast<uint32_t>(Host(session).glassSlot))&&
+        layers::Scope(newWindow)==glass_scope::ForInstance(glass_scope::Organizer,static_cast<uint32_t>(created.glassSlot))&&
+        layers::Scope(window)!=layers::Scope(newWindow)&&layers::AdjustableLegacy(window,2)&&layers::AdjustableLegacy(newWindow,2),
+        "actual independent basket hosts receive distinct persistent adjustable shelf scopes");
+    const auto beforeLayerMenu=files.values;
+    CheckOrganizerLayerMenu(newWindow);
+    Check(files.values==beforeLayerMenu&&Host(session).items.size()==1&&opened==0&&std::filesystem::is_regular_file(item),
+        "component layer menu never modifies archive, collection preferences or fixture files");
     session.Shutdown();WaitForIcons();
 }
 unsigned requestedMenuRow=1;
@@ -777,6 +843,100 @@ void VerifyArchiveChoice(const std::filesystem::path& root){
         restored.ExistingArchiveDirectory()==destination.wstring(),"initial choice persists across a session restart");
     std::cout<<"PASS cancel creates no folder, first archive choice persists and does not prompt again\n";
 }
+// Own only the single, explicitly reserved cross-volume test fixture. Do not
+// discover or remove prior AyuArchiveTest directories. Holding each directory
+// handle without FILE_SHARE_DELETE prevents path replacement during traversal;
+// FILE_FLAG_OPEN_REPARSE_POINT ensures links are unlinked, never followed.
+class RealCrossDriveFixture {
+    std::filesystem::path path_;
+    HANDLE root_=INVALID_HANDLE_VALUE;
+    static HANDLE Open(const std::filesystem::path& path){
+        return CreateFileW(path.c_str(),DELETE|FILE_READ_ATTRIBUTES,FILE_SHARE_READ|FILE_SHARE_WRITE,
+            nullptr,OPEN_EXISTING,FILE_FLAG_BACKUP_SEMANTICS|FILE_FLAG_OPEN_REPARSE_POINT,nullptr);
+    }
+    static bool Dispose(const std::filesystem::path& path,HANDLE entry,unsigned depth=0){
+        if(depth>64)return false;
+        BY_HANDLE_FILE_INFORMATION info{};
+        if(!GetFileInformationByHandle(entry,&info))return false;
+        if((info.dwFileAttributes&FILE_ATTRIBUTE_DIRECTORY)&&!(info.dwFileAttributes&FILE_ATTRIBUTE_REPARSE_POINT)){
+            // Reopen the listing after each deletion so enumeration cannot
+            // skip a remaining child as the directory changes.
+            for(;;){
+                WIN32_FIND_DATAW found{};
+                HANDLE search=FindFirstFileW((path/L"*").c_str(),&found);
+                if(search==INVALID_HANDLE_VALUE){
+                    if(GetLastError()!=ERROR_FILE_NOT_FOUND)return false;
+                    break;
+                }
+                bool hasChild=false;
+                std::filesystem::path child;
+                DWORD end=ERROR_SUCCESS;
+                try{
+                    do{
+                        if(wcscmp(found.cFileName,L".")==0||wcscmp(found.cFileName,L"..")==0)continue;
+                        child=path/found.cFileName;hasChild=true;break;
+                    }while(FindNextFileW(search,&found));
+                    if(!hasChild)end=GetLastError();
+                }catch(...){FindClose(search);throw;}
+                FindClose(search);
+                if(!hasChild){
+                    if(end!=ERROR_NO_MORE_FILES)return false;
+                    break;
+                }
+                const HANDLE handle=Open(child);
+                if(handle==INVALID_HANDLE_VALUE)return false;
+                bool removed=false;
+                try{removed=Dispose(child,handle,depth+1);}
+                catch(...){CloseHandle(handle);throw;}
+                CloseHandle(handle);
+                if(!removed)return false;
+            }
+        }
+        FILE_DISPOSITION_INFO disposition{TRUE};
+        return SetFileInformationByHandle(entry,FileDispositionInfo,&disposition,sizeof(disposition))!=FALSE;
+    }
+public:
+    explicit RealCrossDriveFixture(const std::filesystem::path& target):path_(target){
+        Check(path_.is_absolute()&&path_==path_.lexically_normal()&&
+            archive::Same(path_.parent_path(),L"D:\\")&&
+            path_.filename().wstring().rfind(L"AyuArchiveTest-{",0)==0&&
+            path_.filename().wstring().size()==53&&path_.filename().wstring().back()==L'}',
+            "cross-drive cleanup target is the expected D-root GUID fixture");
+        // CreateDirectoryW is exclusive: no existing directory can become our
+        // fixture even if a path appeared between the missing check and creation.
+        Check(archive::Missing(path_)&&CreateDirectoryW(path_.c_str(),nullptr),
+            "reserve a newly created dedicated D fixture");
+        root_=Open(path_);
+        if(root_==INVALID_HANDLE_VALUE){
+            // No recursive cleanup without an owned handle. Only undo the
+            // immediately-created empty ordinary reservation.
+            if(archive::Directory(path_))RemoveDirectoryW(path_.c_str());
+            Check(false,"open owned D fixture");
+        }
+        BY_HANDLE_FILE_INFORMATION info{};
+        if(!GetFileInformationByHandle(root_,&info)||!(info.dwFileAttributes&FILE_ATTRIBUTE_DIRECTORY)||
+            (info.dwFileAttributes&FILE_ATTRIBUTE_REPARSE_POINT)){
+            CloseHandle(root_);root_=INVALID_HANDLE_VALUE;
+            Check(false,"owned D fixture must be a regular directory");
+        }
+    }
+    RealCrossDriveFixture(const RealCrossDriveFixture&)=delete;
+    RealCrossDriveFixture& operator=(const RealCrossDriveFixture&)=delete;
+    bool Remove(){
+        if(root_==INVALID_HANDLE_VALUE)return archive::Missing(path_);
+        if(!Dispose(path_,root_))return false;
+        CloseHandle(root_);root_=INVALID_HANDLE_VALUE;
+        return archive::Missing(path_);
+    }
+    ~RealCrossDriveFixture(){
+        // Check throws, so failed test assertions use this cleanup as well.
+        if(root_!=INVALID_HANDLE_VALUE){
+            try{if(Remove())return;}catch(...){}
+            if(root_!=INVALID_HANDLE_VALUE){CloseHandle(root_);root_=INVALID_HANDLE_VALUE;}
+            std::cerr<<"FAIL could not remove owned cross-drive test fixture\n";
+        }
+    }
+};
 void VerifyRealCrossDrive(const std::filesystem::path& root){
     namespace fs=std::filesystem;
     Check(archive::Same(root.root_path(),L"C:\\")&&GetDriveTypeW(L"D:\\")==DRIVE_FIXED,"cross-drive fixture requires local C and D");
@@ -787,6 +947,7 @@ void VerifyRealCrossDrive(const std::filesystem::path& root){
     Check(SUCCEEDED(CoCreateGuid(&guid))&&StringFromGUID2(guid,suffix,40)>0,"new unique cross-drive fixture ID");
     const auto target=fs::path(L"D:\\")/(std::wstring(L"AyuArchiveTest-")+suffix);
     const auto desktop=root/L"Desktop";fs::create_directory(desktop);
+    RealCrossDriveFixture cleanup(target);
     Check(archive::PrepareRoot(target,desktop),"create only dedicated D fixture directory");
     archive::Plan plan(desktop,{},root,target);
     const auto file=desktop/L"file.txt";
@@ -862,7 +1023,8 @@ void VerifyRealCrossDrive(const std::filesystem::path& root){
     archive::Row numberedFolderRestore{desktop/numberedFolder.filename(),numberedFolder,archive::Identity(numberedFolder)};
     Check(plan.Move(numberedFolderRestore,true)&&fs::file_size(numberedFolderRestore.original/nested)==167890&&
           archive::Missing(numberedFolder),"restore numbered folder and nested data across drives");
-    std::cout<<"PASS distinct C and D volumes: files, shortcuts, nested folders, numbered collisions, receipts, rollback and restore verified\n";
+    Check(cleanup.Remove(),"only the owned D test fixture was removed");
+    std::cout<<"PASS distinct C and D volumes: files, shortcuts, nested folders, numbered collisions, receipts, rollback and restore verified; fixture removed\n";
 }
 void VerifyArchiveHierarchy(const std::filesystem::path& root){
     namespace fs=std::filesystem;

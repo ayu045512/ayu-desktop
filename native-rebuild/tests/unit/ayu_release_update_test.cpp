@@ -17,7 +17,9 @@ using namespace lume::application_settings;
 using J=nlohmann::json;
 static void Check(bool ok,const char* reason){if(!ok){std::cerr<<"FAIL: "<<reason<<"\n";std::exit(1);}}
 static J Release(std::string tag,bool pre=true){
-    std::string base="1.0.0",name="Ayu-Desktop-1.0.0-x64-Setup.exe";
+    const auto suffix=tag.find("-preview.");
+    const auto base=tag.substr(1,suffix==std::string::npos?suffix:suffix-1);
+    const auto name="Ayu-Desktop-"+base+"-x64-Setup.exe";
     std::string repo="https://github.com/ayu045512/ayu-desktop/releases/";
     return J{{"draft",false},{"prerelease",pre},{"tag_name",tag},{"html_url",repo+"tag/"+tag},
       {"assets",J::array({J{{"name",name},{"state","uploaded"},{"size",25718272},{"digest","sha256:"+std::string(64,'a')},{"browser_download_url",repo+"download/"+tag+"/"+name}}})}};
@@ -61,12 +63,12 @@ static void CacheTest(bool live){
 int main(int argc,char** argv){
     if(argc==2&&std::strcmp(argv[1],"--live")==0){CacheTest(true);return 0;}
     CacheTest(false);
-    Check(std::string(CurrentVersion)=="1.0.0","visible version stays");
-    Check(EvaluateGitHubReleases(J::array({Release("v1.0.0-preview.1")}).dump()).update.status=="current","older build");
-    auto newer=Release("v1.0.0-preview.3");
-    auto result=EvaluateGitHubReleases(J::array({newer,Release("v1.0.0-preview.2")}).dump());
-    Check(result.update.status=="available"&&result.update.version=="1.0.0.3"&&result.installer.sha256==std::string(64,'a')&&result.installer.size==25718272&&IsAyuReleaseAssetUrl(result.installer.url),"validated new build with SHA256 and exact bounded size");
-    Check(EvaluateGitHubReleases(J::array({Release("v1.0.0",false)}).dump()).update.status=="available","stable supersedes preview");
+    Check(std::string(CurrentVersion)=="1.0.1"&&std::string(CurrentRelease)=="1.0.1.5","candidate release identity");
+    Check(EvaluateGitHubReleases(J::array({Release("v1.0.0-preview.2"),Release("v1.0.0",false),Release("v1.0.1-preview.1"),Release("v1.0.1-preview.2"),Release("v1.0.1-preview.3"),Release("v1.0.1-preview.4"),Release("v1.0.1-preview.5")}).dump()).update.status=="current","prior public builds and identical candidate are not offered as updates");
+    auto newer=Release("v1.0.1-preview.6");
+    auto result=EvaluateGitHubReleases(J::array({newer,Release("v1.0.1-preview.2"),Release("v1.0.0",false)}).dump());
+    Check(result.update.status=="available"&&result.update.version=="1.0.1.6"&&result.installer.sha256==std::string(64,'a')&&result.installer.size==25718272&&IsAyuReleaseAssetUrl(result.installer.url),"validated new build with SHA256 and exact bounded size");
+    Check(EvaluateGitHubReleases(J::array({Release("v1.0.1",false)}).dump()).update.status=="available","stable supersedes preview");
     auto draft=newer;draft["draft"]=true;
     Check(EvaluateGitHubReleases(J::array({draft}).dump()).update.status=="current","draft ignored");
     auto bad=newer;bad["html_url"]="https://example.com/";Check(EvaluateGitHubReleases(J::array({bad}).dump()).update.status=="current","foreign page refused");

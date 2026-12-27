@@ -3,14 +3,14 @@ from pathlib import Path
 import argparse,hashlib,os,zipfile,sys,subprocess,re,tempfile,shutil,stat
 here=Path(__file__).resolve().parent
 root=here.parent
-parser=argparse.ArgumentParser(description='Package the exact Ayu 1.0.0 build')
+parser=argparse.ArgumentParser(description='Package the exact Ayu 1.0.1 build')
 parser.add_argument('output',nargs='?',default=str(root/'build-artifacts/output'))
 mode=parser.add_mutually_exclusive_group(required=True)
 mode.add_argument('--unsigned-test',action='store_true',help='local/CI test only; not a signed release')
 mode.add_argument('--sign',action='store_true',help='trusted certificate + prepared signed taskbar required')
 args=parser.parse_args()
 source=root/'native-rebuild'
-version='1.0.0'
+version='1.0.1'
 product=f'Ayu-Desktop-{version}'
 assert f'AssemblyVersion("{version}")' in (here/'Setup.cs').read_text(encoding='utf8')
 bin=Path(os.environ.get('AYU_RELEASE_DIR', root/'build-artifacts/hf13')).resolve()
@@ -97,10 +97,10 @@ for file in """LumeMinimizeHost32.exe LumeMinimizeHost64.exe LumeMinimizeHook32.
 LumeMinimize.NOTICE.md LumeMinimize.SOURCES.md""".split():
  f=bin/file
  if f.is_file(): retired[file]=sha(f)
-for file in """AyuShell.exe AyuIconHost.exe AyuLauncher.exe AyuGlass.dll AyuGlass.NOTICE
+for file in """AyuShell.exe AyuIconHost.exe AyuLauncher.exe AyuCanvasRenderer.exe AyuGlass.dll AyuGlass.NOTICE
 WebView2Loader.dll WebView2-LICENSE.txt WebView2-NOTICE.txt""".split():
  f=bin/file
- if args.sign and file in ('AyuShell.exe','AyuIconHost.exe','AyuLauncher.exe','AyuGlass.dll'):
+ if args.sign and file in ('AyuShell.exe','AyuIconHost.exe','AyuLauncher.exe','AyuCanvasRenderer.exe','AyuGlass.dll'):
   copy=obj/file;shutil.copyfile(f,copy);signing('SignFile',copy);f=copy
  add(f)
 tree(bin/'taskbar-runtime','taskbar-runtime')

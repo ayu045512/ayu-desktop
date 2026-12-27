@@ -152,7 +152,7 @@ struct MusicDesktopSession::Impl {
         return restoreOk;
     }
 
-    bool Apply(widget::Preferences next) {
+    bool Apply(widget::Preferences next, bool materialOnly = false) {
         if (stopped || applying || !restored) return false;
         Applying guard(applying);
         if (options.path.empty() || options.path.find('\0') != std::string::npos) {
@@ -160,23 +160,54 @@ struct MusicDesktopSession::Impl {
             return false;
         }
         const auto previous = prefs;
-        if (!widget::Valid(next, MusicDesktopControls::Limits) || !Runtime(next)) {
-            error = Runtime(previous) ? "runtime" : "rollback";
+        const auto runtime = [&](const widget::Preferences& value) {
+            if (!materialOnly) return Runtime(value);
+            try {
+                // Configure is deliberately not Show. Do not start a saved
+                // enabled instance whose window is currently absent, or reset
+                // its geometry while applying a theme.
+                auto current = controls.Visible() ? controls.PreferredBounds() : value;
+                current.frosted = value.frosted;
+                current.acrylic = value.acrylic;
+                current.transparent = value.transparent;
+                current.solid = value.solid;
+                if (!controls.Visible() && options.verification) current.enabled = false;
+                return controls.Configure(current);
+            } catch (...) { return false; }
+        };
+        if (!widget::Valid(next, MusicDesktopControls::Limits) || !runtime(next)) {
+            error = runtime(previous) ? "runtime" : "rollback";
             return false;
         }
-        if (!options.verification && next.enabled) next = controls.PreferredBounds();
+        if (!materialOnly && !options.verification && next.enabled) next = controls.PreferredBounds();
         bool saved = false;
         try {
             saved = options.path.find('\0') == std::string::npos && store.Save(options.path, next);
         } catch (...) {}
         if (!saved) {
-            error = Runtime(previous) ? "save" : "rollback";
+            error = runtime(previous) ? "save" : "rollback";
             return false;
         }
         prefs = next;
         load = widget::LoadState::Loaded;
         error.clear();
         return true;
+    }
+
+    bool ApplyThemeMaterial(bool frosted, bool acrylic) {
+        if (stopped || applying) return false;
+        // A dormant session has no loaded instance to change; never Restore
+        // here, which could create a widget or register media controls.
+        if (!restored) return true;
+        if (load == widget::LoadState::Failed) return false;
+        auto next = prefs;
+        next.frosted = frosted && !acrylic;
+        next.acrylic = acrylic;
+        next.transparent = false;
+        next.solid = false;
+        if (next.frosted == prefs.frosted && next.acrylic == prefs.acrylic &&
+            next.transparent == prefs.transparent && next.solid == prefs.solid) return true;
+        return Apply(next, true);
     }
 
     void Native(WidgetAction action, const widget::Preferences& value) {
@@ -310,6 +341,11 @@ std::optional<std::wstring> MusicDesktopSession::HandleMaterialSelection(const N
     auto result = impl_->HandleMaterialSelection(request);
     if (result) impl_->NotifyChanged();
     return result;
+}
+bool MusicDesktopSession::ApplyThemeMaterial(bool frosted, bool acrylic) {
+    const bool ok = impl_->ApplyThemeMaterial(frosted, acrylic);
+    impl_->NotifyChanged();
+    return ok;
 }
 bool MusicDesktopSession::Restore() {
     const bool ok = impl_->Restore();

@@ -1,3 +1,5 @@
+import {validCanvasState,validCanvasCommand,validCanvasSettingsState,validCanvasSettingsCommand} from "./canvas-components.js";
+import {validWhatsNewState,validWhatsNewRelease} from "./whats-new.js";
 import {islandStyleWidgets} from './island-styles.js';
 import {isGeoWeatherCity} from './weather-location.js';
 import {validIslandToolsCommand,validIslandToolsState} from './island-tools-protocol.js';
@@ -362,6 +364,9 @@ function validResourceSnapshot(m) {
     Array.isArray(m.processes) && m.processes.length <= 4096 && m.processes.every(validResourceProcess);
 }
 export function validHostMessage(m) {
+  if(m?.type==="whats-new-state")return validWhatsNewState(m);
+  if(m?.type==="canvas-state")return validCanvasState(m);
+  if(m?.type==="canvas-settings-state")return validCanvasSettingsState(m);
   if(m?.type==='island-tools-state')return validIslandToolsState(m);
   if(m?.type==='glass-settings-state')return validGlassSettingsState(m);
   if(m?.type==='island-notifications-state')return validIslandNotificationState(m);
@@ -414,7 +419,7 @@ export function validHostMessage(m) {
     : m.page==='radial'?exactKeys(m,['version','type','page'],['section'])&&
       (!Object.hasOwn(m,'section')||m.section==='shortcut')
     : m.page==="music"&&m.section==="desktop"?exactKeys(m,["version","type","page","section"])
-    : exactKeys(m,["version","type","page"]) && ["clock","calendar","performance","pomodoro","countdown","moments","spectrum","almanac","todayTodo","weather","organizer","icons","taskbar","minimize","music","dock"].includes(m.page);
+    : exactKeys(m,["version","type","page"]) && ["clock","calendar","performance","pomodoro","countdown","moments","spectrum","almanac","todayTodo","weather","organizer","icons","taskbar","minimize","music","dock","canvasRing","canvasSystem","canvasSteam","canvasGameCover","canvasContainer"].includes(m.page);
   if(m.type==='taskbar-state') {
     return exactKeys(m,['version','type','enabled','running','transparentTaskbar','autoHideTaskbar','hideBehavior',
       'applying','pendingRecovery','taskbars','mode','error','loadStatus','revision'],
@@ -594,6 +599,14 @@ export function createBridge(webview = globalThis.window?.chrome?.webview) {
     islandTools(action,fields={}) {
       return postScoped('island-tools',action,fields,validIslandToolsCommand);
     },
+    whatsNewAcknowledge(release) {
+      if(!validWhatsNewRelease(release)||typeof webview?.postMessage!=="function")return false;
+      try{webview.postMessage({version:1,scope:"whats-new",action:"acknowledge",release});return true;}catch{return false;}
+    },
+    canvasSettings(id,action,fields={}) {
+      if(!validCanvasSettingsCommand(id,action,fields)||typeof webview?.postMessage!=="function")return false;
+      try {webview.postMessage({version:1,scope:"canvas-settings",id,action,fields});return true;}catch{return false;}
+    },
     // Every component's own liquid glass settings.
     glassSettings(action,fields={}) {
       return postScoped('glass-settings',action,fields,validGlassSettingsCommand);
@@ -705,6 +718,7 @@ export function createBridge(webview = globalThis.window?.chrome?.webview) {
         }
       }
       const allowed =
+        validCanvasCommand(kind,action,value,parts.length) ||
         (kind === 'dynamicIsland' && ((parts.length===2 && ['reset','resetAppearance','expand','collapse','focus','stopFocus'].includes(action)) ||
           (parts.length===3 && ((['enabled','locked','hideFullscreen','topmost','hover','autoHide','autoPopupEnabled'].includes(action) && typeof value==='boolean') ||
             (action==='size' && ['small','standard','large'].includes(value)) ||

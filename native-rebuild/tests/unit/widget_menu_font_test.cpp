@@ -17,11 +17,81 @@ public:
 #include "platform/windows/widget_ui/LumeWidgetMenu.cpp"
 #undef FontFamily
 
+namespace {
+bool MenuGhostRegression(){
+    // Use precisely the menu's production paint entry, on an invisible HWND
+    // and DIB. No activation, mouse input or real desktop state changes.
+    for(const double scale:{1.0,1.25,1.5,2.0}){
+        MenuState state;
+        state.kind=MenuKind::Root;state.compact=true;state.scale=scale;
+        state.rowHeight=30;state.width=Scale(&state,176);
+        state.items={
+            {L"\u6253\u5f00\u8bbe\u7f6e",11},
+            {L"\u9501\u5b9a\u4f4d\u7f6e",12},
+            {L"\u8c03\u6574\u5c42\u7ea7",0,MenuKind::LayerOrder,MenuIcon::Position},
+            {L"\u5173\u95ed\u7ec4\u4ef6",1}
+        };
+        state.visibleRows=static_cast<int>(state.items.size());
+        state.height=ContentHeight(&state);
+        state.window=CreateWindowExW(0,L"STATIC",L"menu-repaint-fixture",WS_POPUP,
+            0,0,state.width,state.height,nullptr,nullptr,GetModuleHandleW(nullptr),nullptr);
+        HDC dc=CreateCompatibleDC(nullptr);
+        BITMAPINFO info{};info.bmiHeader={sizeof(BITMAPINFOHEADER),state.width,-state.height,1,32,BI_RGB};
+        void* bits=nullptr;HBITMAP dib=dc?CreateDIBSection(dc,&info,DIB_RGB_COLORS,&bits,nullptr,0):nullptr;
+        if(!state.window||!dc||!dib||!bits){
+            if(dib)DeleteObject(dib);if(dc)DeleteDC(dc);if(state.window)DestroyWindow(state.window);return false;
+        }
+        auto old=SelectObject(dc,dib);
+        const auto count=static_cast<size_t>(state.width)*state.height;
+        auto* pixels=static_cast<DWORD*>(bits);
+        const auto snapshot=[&]{
+            GdiFlush();std::vector<DWORD> result;result.reserve(count);
+            for(size_t i=0;i<count;++i)result.push_back(pixels[i]&0xffffffu);
+            return result;
+        };
+        std::fill_n(pixels,count,0xff234567u);
+        state.hover=-1;DrawMenu(&state,dc);const auto regular=snapshot();
+        state.hover=2;DrawMenu(&state,dc);const auto transitioned=snapshot();
+        std::fill_n(pixels,count,0xff765432u);
+        DrawMenu(&state,dc);const auto fresh=snapshot();
+        const auto compare=[&](const std::vector<DWORD>& actual,const std::vector<DWORD>& expected,const char* stage){
+            size_t differences=0;size_t first=0;
+            for(size_t i=0;i<count;++i)if(actual[i]!=expected[i]){
+                if(!differences)first=i;
+                ++differences;
+            }
+            if(differences)std::cerr<<"FAIL "<<stage<<" at scale "<<scale
+                <<" pixels="<<differences<<" first=("<<first%state.width<<','<<first/state.width
+                <<") actual=0x"<<std::hex<<actual[first]<<" expected=0x"<<expected[first]
+                <<std::dec<<'\n';
+            return differences==0;
+        };
+        bool equal=regular!=fresh&&compare(transitioned,fresh,"hover transition vs fresh");
+        // Compact text begins exactly where the optional icon would be painted.
+        // Layer-order's injected Position icon must never overlap its first glyph.
+        state.items[2].icon=MenuIcon::None;
+        DrawMenu(&state,dc);
+        equal=compare(snapshot(),fresh,"compact icon must not overlap text")&&equal;
+        state.items[2].icon=MenuIcon::Position;
+        for(unsigned iteration=0;iteration<10&&equal;++iteration){
+            state.hover=-1;DrawMenu(&state,dc);equal=compare(snapshot(),regular,"normal repeated repaint");
+            state.hover=2;DrawMenu(&state,dc);equal=compare(snapshot(),fresh,"hover repeated repaint")&&equal;
+        }
+        SelectObject(dc,old);DeleteObject(dib);DeleteDC(dc);DestroyWindow(state.window);
+        if(!equal){std::cerr<<"FAIL menu hover repaint differs from fresh frame at scale "<<scale<<'\n';return false;}
+    }
+    std::cout<<"PASS menu normal->hover repaint of layer-order label equals fresh highlighted DIB at all four DPIs\n";
+    return true;
+}
+}
 int main(int argc,char** argv) {
     Gdiplus::GdiplusStartupInput input;
     ULONG_PTR token = 0;
     if (Gdiplus::GdiplusStartup(&token, &input, nullptr) != Gdiplus::Ok) return 1;
-    int failures = 0;
+    if(argc==2&&std::string_view(argv[1])=="--ghost-only"){
+        const bool ok=MenuGhostRegression();Gdiplus::GdiplusShutdown(token);return ok?0:1;
+    }
+    int failures = MenuGhostRegression()?0:1;
     for (const double scale : {1.0, 1.25, 1.5, 2.0}) {
         for (const auto kind : {MenuKind::Root, MenuKind::Size, MenuKind::Position,
                 MenuKind::Material, MenuKind::CalendarTheme, MenuKind::TimeStyle}) {

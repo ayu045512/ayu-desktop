@@ -119,17 +119,19 @@ struct TodayTodoSession::Impl {
         if(!CheckDate()){StopRuntime();return false;}
         return true;
     }
+    void LoadChildren(){
+        if(root!=this||childrenLoaded||path.empty())return;
+        childrenLoaded=true;
+        for(std::size_t i=0;i<children.size();++i){const auto childPath=path+".instance-"+std::to_string(i+1)+".json";
+            if(Files().Exists(childPath)||Files().Exists(childPath+".bak"))
+                children[i]=std::make_unique<Impl>(instance,childPath,notify,openSettings,todos,&Files(),openTodoEditor,this,static_cast<unsigned>(i+1));
+        }
+    }
     bool Restore(){
         if(stopped)return false;
         bool restored=true;
         if(root==this){
-            if(!childrenLoaded&&!path.empty()){
-                childrenLoaded=true;
-                for(std::size_t i=0;i<children.size();++i){const auto childPath=path+".instance-"+std::to_string(i+1)+".json";
-                    if(Files().Exists(childPath)||Files().Exists(childPath+".bak"))
-                        children[i]=std::make_unique<Impl>(instance,childPath,notify,openSettings,todos,&Files(),openTodoEditor,this,static_cast<unsigned>(i+1));
-                }
-            }
+            LoadChildren();
             for(auto& child:children)if(child&&!child->Restore())restored=false;
         }
         applying=true;const bool ok=Runtime(prefs);applying=false;
@@ -151,6 +153,30 @@ struct TodayTodoSession::Impl {
             const bool rollback=Runtime(previous);error=rollback?L"save":L"rollback";applying=false;return false;
         }
         prefs=next;loaded.state=widget::LoadState::Loaded;error.clear();applying=false;return true;
+    }
+    // Explicit global theme commands target the root and every retained child,
+    // irrespective of the per-widget selection or whether that child is enabled.
+    bool ApplyThemeMaterial(ui::PageCommand command){
+        if(root!=this)return root->ApplyThemeMaterial(command);
+        using Command=ui::PageCommand;
+        if(stopped||applying||(command!=Command::TodayTodoLiquidGlass&&
+            command!=Command::TodayTodoFrostedGlass&&command!=Command::TodayTodoAcrylic))return false;
+        LoadChildren();
+        std::vector<std::pair<Impl*,widget::Preferences>> changed;
+        auto apply=[&](Impl& target){
+            const auto before=target.prefs;
+            const auto next=AppearanceFor(before,command);
+            if(!next||!target.Apply(*next))return false;
+            changed.push_back({&target,before});return true;
+        };
+        bool saved=true;
+        for(auto& child:children)if(child&&!apply(*child)){saved=false;break;}
+        if(saved)saved=apply(*this);
+        if(!saved){
+            for(auto i=changed.rbegin();i!=changed.rend();++i)if(!i->first->Apply(i->second))error=L"rollback";
+            if(error.empty())error=L"save";
+        }else if(glassChanged)glassChanged();
+        return saved;
     }
     std::optional<std::wstring> HandlePage(ui::PageCommand command){
         if(stopped||applying)return {};
@@ -419,7 +445,13 @@ void TodayTodoSession::SetGlassHandlers(std::function<void(uint32_t,uint32_t)> c
     impl_->glassCopy=std::move(copy);impl_->glassChanged=std::move(changed);
 }
 uint32_t TodayTodoSession::SelectedGlassScope()const{return impl_->Selected().Scope();}
+uint32_t TodayTodoSession::GlassScopeForWindow(HWND source)const{
+    if(source&&impl_->Handle()==source)return impl_->Scope();
+    if(source)for(const auto& child:impl_->children)if(child&&child->Handle()==source)return child->Scope();
+    return SelectedGlassScope();
+}
 std::optional<std::wstring> TodayTodoSession::HandleMaterialSelection(ui::PageCommand command,HWND source){return impl_->HandleMaterialSelection(command,source);}
+bool TodayTodoSession::ApplyThemeMaterial(ui::PageCommand command){return impl_->ApplyThemeMaterial(command);}
 std::optional<std::wstring> TodayTodoSession::HandlePage(ui::PageCommand command){return impl_->HandlePage(command);}
 std::wstring TodayTodoSession::EditColor(HWND owner){return impl_->EditColor(owner);}
 std::wstring TodayTodoSession::State()const{return impl_->State();}

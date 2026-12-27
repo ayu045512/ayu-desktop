@@ -1,4 +1,6 @@
 #include "platform/windows/widget_ui/native_widget_window.h"
+#include "platform/windows/widget_ui/hover_card_motion.h"
+#include "platform/windows/widget_ui/LumeWidgetMenu.h"
 #include "platform/windows/edition.h"
 #include <objbase.h>
 #include <atomic>
@@ -6,6 +8,7 @@
 #include <cstring>
 #include <iostream>
 #include <mutex>
+#include <set>
 #include <vector>
 #include <thread>
 #include "widget_presentation_capture.h"
@@ -450,6 +453,7 @@ int DesktopLevelRegression(){
     type.lpszClassName=L"SHELLDLL_DefView";Expect(RegisterClassExW(&type)!=0,"register stand-in icon view");
     const HWND host=CreateWindowExW(WS_EX_TOOLWINDOW|WS_EX_NOACTIVATE,L"LumeTestDesktopHost",L"",WS_POPUP,
         0,0,1,1,nullptr,nullptr,type.hInstance,nullptr);
+    lume::platform::windows::desktop_level::MarkFixtureDesktopHost(host);
     Expect(host&&CreateWindowExW(0,L"SHELLDLL_DefView",L"",WS_CHILD,0,0,1,1,host,nullptr,type.hInstance,nullptr),
         "create stand-in desktop host");
     ShowWindow(host,SW_SHOWNOACTIVATE);
@@ -534,6 +538,7 @@ int ManagerCeilingRegression(){
     type.lpszClassName=L"LumeTestDesktopHost";
     const HWND host=CreateWindowExW(WS_EX_TOOLWINDOW|WS_EX_NOACTIVATE,type.lpszClassName,L"",WS_POPUP,
         0,0,1,1,nullptr,nullptr,type.hInstance,nullptr);
+    lume::platform::windows::desktop_level::MarkFixtureDesktopHost(host);
     Expect(host&&CreateWindowExW(0,L"SHELLDLL_DefView",L"",WS_CHILD,0,0,1,1,host,nullptr,type.hInstance,nullptr),
         "create replacement host above manager");
     const lume::widget::Limits limits{340,216,320,204,720,720};
@@ -566,6 +571,7 @@ int DeselectRegression(){
     type.lpszClassName=L"LumeTestWorkApplication";Expect(RegisterClassExW(&type)!=0,"register stand-in application");
     type.lpszClassName=L"LumeTestDesktopHost";
     const HWND host=CreateWindowExW(WS_EX_TOOLWINDOW|WS_EX_NOACTIVATE,type.lpszClassName,L"",WS_POPUP,0,0,1,1,nullptr,nullptr,type.hInstance,nullptr);
+    lume::platform::windows::desktop_level::MarkFixtureDesktopHost(host);
     Expect(host&&CreateWindowExW(0,L"SHELLDLL_DefView",L"",WS_CHILD,0,0,1,1,host,nullptr,type.hInstance,nullptr),"create stand-in host");
     SetWindowPos(host,HWND_BOTTOM,0,0,0,0,SWP_NOMOVE|SWP_NOSIZE|SWP_NOACTIVATE);
     const HWND work=CreateWindowExW(0,L"LumeTestWorkApplication",L"Work",WS_OVERLAPPEDWINDOW|WS_VISIBLE,40,40,300,200,nullptr,nullptr,type.hInstance,nullptr);
@@ -603,6 +609,7 @@ int BandRegression(){
         while(PeekMessageW(&message,nullptr,0,0,PM_REMOVE))DispatchMessageW(&message);
     const HWND host=CreateWindowExW(WS_EX_TOOLWINDOW|WS_EX_NOACTIVATE,L"LumeTestDesktopHost",L"",WS_POPUP,
         0,0,1,1,nullptr,nullptr,type.hInstance,nullptr);
+    lume::platform::windows::desktop_level::MarkFixtureDesktopHost(host);
     Expect(host&&CreateWindowExW(0,L"SHELLDLL_DefView",L"",WS_CHILD,0,0,1,1,host,nullptr,type.hInstance,nullptr),
         "create band stand-in host");
     Expect(desktop_level::Host()==host,"band stand-in is the topmost desktop host");
@@ -644,6 +651,7 @@ int BandRegression(){
 int SplitHitRegression(){
     const HWND host=CreateWindowExW(WS_EX_TOOLWINDOW|WS_EX_NOACTIVATE,L"LumeTestDesktopHost",L"",WS_POPUP,
         0,0,1,1,nullptr,nullptr,GetModuleHandleW(nullptr),nullptr);
+    lume::platform::windows::desktop_level::MarkFixtureDesktopHost(host);
     Expect(host&&CreateWindowExW(0,L"SHELLDLL_DefView",L"",WS_CHILD,0,0,1,1,host,nullptr,GetModuleHandleW(nullptr),nullptr),
         "create split stand-in host");
     const lume::widget::Limits limits{400,200,200,60,800,400};
@@ -721,6 +729,338 @@ int PlacementRefusalRegression(){
     if(!safelyHidden)std::cerr<<"FAIL: placement exposes a widget without a safe anchor\n";
     return fellBack&&safelyHidden?0:1;
 }
+namespace {
+HWND canvasPolicyForeground=nullptr;
+HWND WINAPI CanvasPolicyForeground(){return canvasPolicyForeground;}
+// No real Explorer/user input: a private desktop and active-host fixture
+// reproduce early hide and late shell reorder for the actual NativeWidgetWindow.
+int CanvasShowDesktopRegression(){
+    using namespace window_layer;
+    constexpr UINT flags=SWP_NOMOVE|SWP_NOSIZE|SWP_NOACTIVATE|SWP_NOOWNERZORDER;
+    WNDCLASSEXW type{};type.cbSize=sizeof(type);type.hInstance=GetModuleHandleW(nullptr);type.lpfnWndProc=DefWindowProcW;
+    type.lpszClassName=L"LumeCanvasRecoveryTestHost";Expect(RegisterClassExW(&type)!=0,"register Canvas recovery host");
+    type.lpszClassName=L"SHELLDLL_DefView";Expect(RegisterClassExW(&type)!=0||GetLastError()==ERROR_CLASS_ALREADY_EXISTS,"register icon view fixture");
+    const HWND host=CreateWindowExW(WS_EX_TOOLWINDOW|WS_EX_NOACTIVATE,L"LumeCanvasRecoveryTestHost",L"",WS_POPUP|WS_VISIBLE,0,0,800,600,nullptr,nullptr,type.hInstance,nullptr);
+    lume::platform::windows::desktop_level::MarkFixtureDesktopHost(host);
+    Expect(host&&CreateWindowExW(0,L"SHELLDLL_DefView",L"",WS_CHILD|WS_VISIBLE,0,0,1,1,host,nullptr,type.hInstance,nullptr),
+        "create simulated Explorer icon host");
+    Expect(desktop_level::Host()==host,"Canvas regression uses only private desktop host");
+    bool atDesktop=false;
+    Context next;
+    contextReader=[&]{return next;};
+    desktopForeground=[&]{return atDesktop;};
+    Start();
+    const lume::widget::Limits limits{340,216,320,204,720,720};
+    WidgetWindowPorts canvasPorts;canvasPorts.keepShowDesktopIntent=true;
+    unsigned frames=0;
+    canvasPorts.draw=[&](WidgetCanvas& canvas,float w,float h){++frames;canvas.Rounded({16,16,w-32,h-32},8,0xaaddff,1);};
+    NativeWidgetWindow canvas(type.hInstance,L"Canvas opt-in",limits,canvasPorts);
+    NativeWidgetWindow legacy(type.hInstance,L"Legacy default",limits,{});
+    auto prefs=lume::widget::Defaults(limits);prefs.enabled=true;prefs.transparent=true;prefs.placed=true;prefs.x=80;prefs.y=120;
+    Expect(canvas.Configure(prefs)&&canvas.Start(),"Canvas actual widget starts");
+    prefs.x=460;
+    Expect(legacy.Configure(prefs)&&legacy.Start(),"legacy actual widget starts");
+    const HWND opted=canvas.Handle(),old=legacy.Handle();
+    Expect(WantsShowDesktopRecovery(opted)&&!WantsShowDesktopRecovery(old),"only opted-in actual widget retains Show Desktop intent");
+    Expect(desktop_level::BandOf(opted)==desktop_level::Band::Widget&&desktop_level::BandOf(old)==desktop_level::Band::Widget,
+        "Canvas remains in normal widget band");
+    // Explorer can hide both before it advertises the real desktop foreground.
+    ShowWindow(opted,SW_HIDE);ShowWindow(old,SW_HIDE);
+    Expect(WantsShowDesktopRecovery(opted)&&!WantsDesktop(old),"early host hide preserves only opted-in wanted state");
+    RestoreDesktop(opted);RestoreDesktop(old);
+    Expect(!IsWindowVisible(opted)&&!IsWindowVisible(old),"no restoration before desktop intent is verified");
+    atDesktop=true;
+    SendMessageW(opted,desktop_level::Message(),0,0);SendMessageW(old,desktop_level::Message(),0,0);
+    Expect(IsWindowVisible(opted)&&!IsWindowVisible(old),"verified desktop restores selected Canvas opt-in without altering legacy default");
+    ShowWindow(old,SW_SHOWNOACTIVATE);
+    // Late Explorer raises the real desktop over still-visible widget roots.
+    canvasPolicyForeground=host;
+    for(int cycle=0;cycle<2;++cycle){
+        {desktop_level::PlacementScope scope(opted);SetWindowPos(opted,host,0,0,0,0,flags);}
+        {desktop_level::PlacementScope scope(old);SetWindowPos(old,host,0,0,0,0,flags);}
+        Expect(IsWindowVisible(opted)&&IsWindowVisible(old)&&desktop_level::Above(host,opted)&&desktop_level::Above(host,old),
+            "both live HWNDs are covered by late host reorder");
+        const auto before=frames;
+        Expect(desktop_level::detail::RepairCoveredShowDesktopWidgets(host,CanvasPolicyForeground)&&desktop_level::Above(opted,host)&&
+            desktop_level::Above(host,old),"verified fast path repairs Canvas without moving unopted legacy");
+        Expect(frames==before&&!(GetWindowLongPtrW(opted,GWL_EXSTYLE)&WS_EX_TOPMOST)&&
+            !desktop_level::detail::RepairCoveredShowDesktopWidgets(host,CanvasPolicyForeground),
+            "same-turn repair is z-order only, no extra frame/topmost/repeat");
+    }
+    // Fullscreen protection and explicit destruction/disable still take precedence.
+    next.allDisplays=true;Update(next);
+    Expect(Suppressed(opted)&&!IsWindowVisible(opted)&&!desktop_level::detail::RepairCoveredShowDesktopWidgets(host,CanvasPolicyForeground),
+        "Canvas recovery cannot bypass fullscreen suppression");
+    WantHidden(opted);next.allDisplays=false;Update(next);RestoreDesktop(opted);
+    Expect(!IsWindowVisible(opted)&&!WantsShowDesktopRecovery(opted),"explicit stop intent not re-shown");
+    canvas.Stop();legacy.Stop();Stop();contextReader={};canvasPolicyForeground=nullptr;
+    desktop_level::verifiedInteractionDesktop=nullptr;desktop_level::desktopPlacementAnchor.Reset();
+    DestroyWindow(host);
+    std::cout<<"CANVAS_SHOW_DESKTOP_PASS early=1 late=2 oldDefaults=1 noPaint=1 noTopmost=1 fullscreen=1\n";
+    return 0;
+}
+}
+namespace {
+// Actual native widget on a private desktop. The menu callback returns its
+// selected Close command instead of ever requiring global input or a popup.
+struct PrivateMenuDriver {
+    HWND owner=nullptr, root=nullptr, child=nullptr;
+    int rootRow=0, childRow=-1, stage=0;
+    bool fullSize=false;
+    ULONGLONG deadline=0;
+    HWND desktopHost=nullptr;
+    bool passive=false,order=true;
+};
+PrivateMenuDriver* activeMenuDriver=nullptr;
+HWND privateMenuForeground=nullptr;
+HWND WINAPI PrivateMenuForeground(){return privateMenuForeground;}
+HWND FindPrivateOwnedMenu(HWND owner){
+    struct Search {HWND owner,found;};
+    Search result{owner,nullptr};
+    EnumThreadWindows(GetCurrentThreadId(),[](HWND window,LPARAM parameter)->BOOL{
+        auto& search=*reinterpret_cast<Search*>(parameter);
+        wchar_t name[64]{};
+        GetClassNameW(window,name,64);
+        if(GetWindow(window,GW_OWNER)==search.owner&&lstrcmpW(name,L"LumeWidgetMenuWindow")==0){
+            search.found=window;return FALSE;
+        }
+        return TRUE;
+    },reinterpret_cast<LPARAM>(&result));
+    return result.found;
+}
+void CALLBACK DrivePrivateCanvasMenu(HWND,UINT,UINT_PTR,DWORD){
+    auto& driver=*activeMenuDriver;
+    if(GetTickCount64()>driver.deadline){
+        if(driver.child&&IsWindow(driver.child))PostMessageW(driver.child,WM_KEYDOWN,VK_ESCAPE,1);
+        if(auto root=FindPrivateOwnedMenu(driver.owner))PostMessageW(root,WM_KEYDOWN,VK_ESCAPE,1);
+        return;
+    }
+    const auto selectRow=[](HWND menu,int row,UINT command){
+        PostMessageW(menu,WM_KEYDOWN,VK_HOME,1);
+        for(int i=0;i<row;++i)PostMessageW(menu,WM_KEYDOWN,VK_DOWN,1);
+        PostMessageW(menu,WM_KEYDOWN,command,1);
+    };
+    if(driver.stage==0){
+        if(auto menu=FindPrivateOwnedMenu(driver.owner)){
+            driver.root=menu;
+            RECT rect{};GetClientRect(menu,&rect);
+            driver.fullSize=rect.right>=MulDiv(240,static_cast<int>(GetDpiForWindow(menu)),96);
+            if(driver.passive){
+                const auto ex=GetWindowLongPtrW(menu,GWL_EXSTYLE);
+                const bool aboveOwner=desktop_level::Above(menu,driver.owner),aboveHost=desktop_level::Above(menu,driver.desktopHost);
+                driver.order=IsWindowVisible(menu)&&aboveOwner&&aboveHost&&(ex&WS_EX_NOACTIVATE)&&!(ex&WS_EX_TOPMOST);
+                if(!driver.order){
+                    const auto& trace=desktop_level::desktopPopupPlacementTrace;
+                    std::fprintf(stderr,"passive root visible=%d ownerAboveHost=%d menuAboveOwner=%d menuAboveHost=%d ex=%llx selected=%d registered=%d stage=%u first=%d/%u retry=%d/%u\n",
+                        IsWindowVisible(menu)!=FALSE,desktop_level::Above(driver.owner,driver.desktopHost),aboveOwner,aboveHost,
+                        static_cast<unsigned long long>(ex),trace.selected,trace.registered,trace.stage,
+                        trace.firstAccepted,trace.firstFlags,trace.retryAccepted,trace.retryFlags);
+                }
+            }
+            driver.stage=driver.childRow<0?2:1;
+            if(driver.rootRow<0)PostMessageW(menu,WM_KEYDOWN,VK_ESCAPE,1);
+            else selectRow(menu,driver.rootRow,driver.childRow<0?VK_RETURN:VK_RIGHT);
+        }
+    }else if(driver.stage==1){
+        if(auto menu=FindPrivateOwnedMenu(driver.root)){
+            driver.child=menu;driver.stage=2;
+            if(driver.passive){
+                const auto ex=GetWindowLongPtrW(menu,GWL_EXSTYLE);
+                const bool aboveParent=desktop_level::Above(menu,driver.root),aboveHost=desktop_level::Above(menu,driver.desktopHost);
+                const bool ordered=IsWindowVisible(menu)&&aboveParent&&aboveHost&&(ex&WS_EX_NOACTIVATE)&&!(ex&WS_EX_TOPMOST);
+                if(!ordered){
+                    const auto& trace=desktop_level::desktopPopupPlacementTrace;
+                    std::fprintf(stderr,"passive child visible=%d parentAboveHost=%d menuAboveParent=%d menuAboveHost=%d ex=%llx selected=%d registered=%d stage=%u first=%d/%u retry=%d/%u\n",
+                        IsWindowVisible(menu)!=FALSE,desktop_level::Above(driver.root,driver.desktopHost),aboveParent,aboveHost,
+                        static_cast<unsigned long long>(ex),trace.selected,trace.registered,trace.stage,
+                        trace.firstAccepted,trace.firstFlags,trace.retryAccepted,trace.retryFlags);
+                }
+                driver.order=driver.order&&ordered;
+            }
+            selectRow(menu,driver.childRow,VK_RETURN);
+        }
+    }
+}
+void CheckCanvasMenus(HWND owner,HWND host){
+    const auto verify=[&](bool system,int rootRow,int childRow,UINT expected,bool passive=false){
+        PrivateMenuDriver driver;
+        driver.owner=owner;driver.rootRow=rootRow;driver.childRow=childRow;
+        driver.deadline=GetTickCount64()+2500;driver.desktopHost=host;driver.passive=passive;
+        activeMenuDriver=&driver;
+        const auto timer=SetTimer(owner,0x6a44,10,DrivePrivateCanvasMenu);
+        Expect(timer!=0,"private canvas menu driver timer");
+        POINT point{220,220};
+        const auto command=system?LumeWidgetMenu::ShowCanvasStyle(owner,point,true,
+            {L"One",L"Two",L"Three"},1,0x5311):
+            LumeWidgetMenu::ShowActions(owner,point,false,false,false,false,false,false,true);
+        KillTimer(owner,timer);activeMenuDriver=nullptr;
+        Expect(driver.fullSize&&driver.stage==2&&command==expected,
+            "canvas uses full-size legacy icon menu and preserves style/settings/lock/close actions");
+        if(passive)Expect(driver.order,"verified passive menu and submenu stay above owner/WorkerW without topmost/activation");
+    };
+    // Repeatedly traverse actual popup/child HWNDs, with no real desktop input.
+    for(int repeat=0;repeat<2;++repeat){
+        verify(false,0,-1,11);verify(false,1,-1,12);verify(false,2,-1,1);
+        verify(true,0,0,0x5311);verify(true,0,1,0x5312);verify(true,0,2,0x5313);
+        verify(true,1,-1,11);verify(true,2,-1,12);verify(true,3,-1,1);
+    }
+    // Repeat real popup creation with a verified same-thread desktop owner.
+    // This injects only the foreground read on the already-isolated desktop.
+    desktop_level::foregroundDesktop=desktop_level::verifiedInteractionDesktop=host;
+    privateMenuForeground=owner;desktop_level::menuForegroundReader=&PrivateMenuForeground;
+    // A private non-input desktop may ignore HWND_TOP when the fixture
+    // originally creates its widget. Reproduce the live precondition:
+    // the verified owner is visible and above the true icon host before
+    // a right-click, using the same verified normal-band restacker.
+    const desktop_level::VerifiedDesktopOrder verified{host,&PrivateMenuForeground};
+    desktop_level::Place(owner,false,false,false,&verified);
+    Expect(IsWindowVisible(owner)&&desktop_level::Above(owner,host),
+        "verified passive menu fixture starts with visible owner above desktop");
+    for(int repeat=0;repeat<2;++repeat){
+        verify(false,0,-1,11,true);verify(true,0,1,0x5312,true);verify(false,-1,-1,0,true);
+    }
+    desktop_level::menuForegroundReader=&GetForegroundWindow;privateMenuForeground=nullptr;
+    desktop_level::foregroundDesktop=desktop_level::verifiedInteractionDesktop=desktop_level::passiveDesktopHost=nullptr;
+    desktop_level::passiveDesktopUntil=0;
+    std::cout<<"CANVAS_MENU_PASS 18 actual legacy-style and 6 verified passive popup actions\n";
+}
+int DesktopCloseMenuRegression(){
+    WNDCLASSW type{};type.hInstance=GetModuleHandleW(nullptr);type.lpfnWndProc=DefWindowProcW;
+    type.lpszClassName=L"LumePrivateMenuDesktopHost";
+    Expect(RegisterClassW(&type)!=0,"register private menu desktop host");
+    type.lpszClassName=L"SHELLDLL_DefView";
+    Expect(RegisterClassW(&type)!=0||GetLastError()==ERROR_CLASS_ALREADY_EXISTS,"register private menu icon view");
+    const HWND host=CreateWindowExW(WS_EX_TOOLWINDOW|WS_EX_NOACTIVATE,L"LumePrivateMenuDesktopHost",L"",
+        WS_POPUP|WS_VISIBLE,0,0,800,600,nullptr,nullptr,type.hInstance,nullptr);
+    Expect(host&&CreateWindowExW(0,L"SHELLDLL_DefView",L"",WS_CHILD|WS_VISIBLE,0,0,1,1,host,nullptr,type.hInstance,nullptr),
+        "create private menu icon host");
+    desktop_level::MarkFixtureDesktopHost(host);
+    SetWindowPos(host,HWND_BOTTOM,0,0,0,0,SWP_NOMOVE|SWP_NOSIZE|SWP_NOACTIVATE);
+    const lume::widget::Limits limits{340,216,320,204,720,720};
+    unsigned closed=0,menus=0;
+    WidgetWindowPorts ports;
+    Expect(!ports.showCloseButton,"all shared desktop widgets default to no X");
+    ports.action=[&](WidgetAction action,const auto&){if(action==WidgetAction::Close)++closed;};
+    ports.menu=[&](HWND,POINT,const auto&){++menus;return 1u;};
+    NativeWidgetWindow widget(GetModuleHandleW(nullptr),L"Desktop close menu only",limits,ports);
+    auto p=lume::widget::Defaults(limits);p.enabled=true;p.transparent=true;p.locked=true;p.placed=true;p.x=120;p.y=160;
+    Expect(widget.Configure(p)&&widget.Start(),"default actual desktop widget starts");
+    const auto hwnd=widget.Handle();const int dpi=static_cast<int>(GetDpiForWindow(hwnd));
+    RECT size{};GetClientRect(hwnd,&size);
+    const int clickX=size.right-MulDiv(16,dpi,96),clickY=MulDiv(14,dpi,96);
+    SendMessageW(hwnd,WM_MOUSEMOVE,0,MAKELPARAM(clickX,clickY));
+    // The former cross must not paint even during pointer hover.
+    BITMAPINFO info{};info.bmiHeader.biSize=sizeof(BITMAPINFOHEADER);
+    info.bmiHeader.biWidth=size.right;info.bmiHeader.biHeight=-size.bottom;info.bmiHeader.biPlanes=1;
+    info.bmiHeader.biBitCount=32;info.bmiHeader.biCompression=BI_RGB;
+    const auto dc=CreateCompatibleDC(nullptr);void* bits=nullptr;
+    const auto dib=CreateDIBSection(dc,&info,DIB_RGB_COLORS,&bits,nullptr,0);
+    Expect(dc&&dib&&bits,"create isolated transparent foreground sample");
+    const auto old=SelectObject(dc,dib);
+    SendMessageW(hwnd,WM_PRINTCLIENT,reinterpret_cast<WPARAM>(dc),PRF_CLIENT);GdiFlush();
+    const auto* pixels=static_cast<const unsigned*>(bits);
+    for(int y=MulDiv(8,dpi,96);y<MulDiv(21,dpi,96);++y)
+        for(int x=size.right-MulDiv(22,dpi,96);x<size.right-MulDiv(10,dpi,96);++x)
+            Expect((pixels[static_cast<size_t>(y)*static_cast<size_t>(size.right)+static_cast<size_t>(x)]>>24)<=1,
+                "hovering former X region paints no close glyph");
+    SelectObject(dc,old);DeleteObject(dib);DeleteDC(dc);
+    SendMessageW(hwnd,WM_LBUTTONDOWN,MK_LBUTTON,MAKELPARAM(clickX,clickY));
+    SendMessageW(hwnd,WM_LBUTTONUP,0,MAKELPARAM(clickX,clickY));
+    Expect(closed==0&&menus==0&&widget.Handle()==hwnd,"former X hit region cannot close default desktop widget");
+    POINT screen{clickX,clickY};ClientToScreen(hwnd,&screen);
+    SendMessageW(hwnd,WM_CONTEXTMENU,reinterpret_cast<WPARAM>(hwnd),MAKELPARAM(screen.x,screen.y));
+    Expect(menus==1&&closed==1,"right-click menu Close remains a persistence action");
+    CheckCanvasMenus(hwnd,host);
+    widget.Stop();desktop_level::desktopPlacementAnchor.Reset();DestroyWindow(host);
+    std::cout<<"DESKTOP_CLOSE_MENU_PASS noGlyph=1 noHitbox=1 menuClose=1\n";
+    return 0;
+}
+}
+namespace {
+int DesktopCardHoverRegression(){
+    const lume::widget::Limits limits{340,216,320,204,720,720};
+    WidgetWindowPorts ports;unsigned paints=0;
+    ports.glassScope=glass_scope::Notes;
+    struct RestoreHoverStyle{~RestoreHoverStyle(){widget_hover::Set(glass_scope::Notes,nullptr);}} restoreHoverStyle;
+    widget_hover::Set(glass_scope::Notes,nullptr);
+    ports.draw=[&](WidgetCanvas& canvas,float w,float h){
+        ++paints;
+        // A feature's local offset and scale remain independent of the outer
+        // body animation, as required by existing organizer/item layouts.
+        canvas.Offset(w*.125f,h*.125f);canvas.Scale(.8f);
+        canvas.Rounded({w*.4f,h*.4f,30,24},3,0xff2211,1);
+        canvas.Scale(1);canvas.Offset(0,0);
+    };
+    NativeWidgetWindow widget(GetModuleHandleW(nullptr),L"Whole card hover isolated",limits,ports);
+    auto p=lume::widget::Defaults(limits);p.enabled=true;p.solid=true;p.panelColor=0x2266aa;p.locked=true;p.placed=true;p.x=120;p.y=160;
+    Expect(widget.Configure(p)&&widget.Start(),"start isolated hover widget");
+    const HWND hwnd=widget.Handle();RECT placed{},size{};GetWindowRect(hwnd,&placed);GetClientRect(hwnd,&size);
+    const auto same=[&]{RECT r{};GetWindowRect(hwnd,&r);const auto b=widget.PreferredBounds();return EqualRect(&r,&placed)&&
+        b.x==p.x&&b.y==p.y&&b.width==p.width&&b.height==p.height;};
+    BITMAPINFO info{};info.bmiHeader.biSize=sizeof(BITMAPINFOHEADER);info.bmiHeader.biWidth=size.right;
+    info.bmiHeader.biHeight=-size.bottom;info.bmiHeader.biPlanes=1;info.bmiHeader.biBitCount=32;
+    const auto dc=CreateCompatibleDC(nullptr);void* bits=nullptr;
+    const auto dib=CreateDIBSection(dc,&info,DIB_RGB_COLORS,&bits,nullptr,0);
+    Expect(dc&&dib&&bits,"create private visual sample");const auto prev=SelectObject(dc,dib);
+    const auto alphaAt=[&](int x,int y){
+        SendMessageW(hwnd,WM_PRINTCLIENT,reinterpret_cast<WPARAM>(dc),PRF_CLIENT);GdiFlush();
+        return static_cast<const unsigned*>(bits)[static_cast<size_t>(y)*static_cast<size_t>(size.right)+static_cast<size_t>(x)]>>24;
+    };
+    const bool animate=hover_card::AnimationsEnabled();
+    const int mid=size.bottom/2;
+    // The original fixed hit body still occupies the 6% gap when the whole
+    // visual panel is at its smaller idle scale.
+    const auto idle=alphaAt(1,mid);
+    Expect(animate?idle<=1:idle>=240,"idle material panel follows system hover animation preference");
+    const int visibleGrowthSample=static_cast<int>(size.right*.022f);
+    Expect(animate?alphaAt(visibleGrowthSample,mid)<=1:alphaAt(visibleGrowthSample,mid)>=240,"idle gap large enough for perceptible six-percent expansion");
+    const auto center=MAKELPARAM(size.right/2,size.bottom/2);
+    SendMessageW(hwnd,WM_MOUSEMOVE,0,center);
+    const auto initialPaints=paints;
+    for(int i=0;i<5;++i){Sleep(40);SendMessageW(hwnd,WM_TIMER,hover_card::Timer,0);Expect(same(),"hover never resizes/moves native HWND or saved bounds");}
+    Expect(alphaAt(1,mid)>=240,"hover expands the actual colored panel, not merely its text");
+    Expect(!animate||paints>initialPaints,"enabled hover interpolates visible content");
+    const auto settled=paints;Sleep(40);SendMessageW(hwnd,WM_TIMER,hover_card::Timer,0);
+    Expect(paints==settled,"hover timer at rest does not paint another frame");
+    // Real native pixels: setting 50 halves the original idle inset; zero
+    // disables size animation and cannot leave a recurring hover timer.
+    widget_hover::Settings half{50,100,300};widget_hover::Set(glass_scope::Notes,&half);
+    SendMessageW(hwnd,WM_SETTINGCHANGE,0,0);SendMessageW(hwnd,WM_MOUSELEAVE,0,0);
+    Sleep(320);SendMessageW(hwnd,WM_TIMER,hover_card::Timer,0);
+    Expect(alphaAt(visibleGrowthSample,mid)>=240&&(!animate||alphaAt(1,mid)<=1),"half amplitude has a smaller actual idle inset");
+    const auto opaqueWidth=[&]{
+        SendMessageW(hwnd,WM_PRINTCLIENT,reinterpret_cast<WPARAM>(dc),PRF_CLIENT);GdiFlush();
+        unsigned n=0;for(int x=0;x<size.right;++x)if((static_cast<const unsigned*>(bits)[static_cast<size_t>(mid)*static_cast<size_t>(size.right)+static_cast<size_t>(x)]>>24)>=240)++n;return n;
+    };
+    const auto halfIdle=opaqueWidth();SendMessageW(hwnd,WM_MOUSEMOVE,0,center);
+    std::vector<unsigned> samples{halfIdle};for(int i=0;i<5;++i){Sleep(24);SendMessageW(hwnd,WM_TIMER,hover_card::Timer,0);samples.push_back(opaqueWidth());}
+    Sleep(240);SendMessageW(hwnd,WM_TIMER,hover_card::Timer,0);
+    const auto halfFull=opaqueWidth();std::set<unsigned> distinct(samples.begin(),samples.end());
+    Expect(!animate||(halfFull>halfIdle&&distinct.size()>=3&&samples.back()<halfFull),"300 ms hover has several real intermediate presentations at fixed frame cadence");
+    widget_hover::Settings off{0,100,80};widget_hover::Set(glass_scope::Notes,&off);
+    SendMessageW(hwnd,WM_SETTINGCHANGE,0,0);SendMessageW(hwnd,WM_MOUSELEAVE,0,0);
+    SendMessageW(hwnd,WM_MOUSEMOVE,0,center);SendMessageW(hwnd,WM_MOUSELEAVE,0,0);
+    const auto disabledPaints=paints;Sleep(40);SendMessageW(hwnd,WM_TIMER,hover_card::Timer,0);
+    Expect(alphaAt(1,mid)>=240&&paints==disabledPaints&&same(),"zero amplitude is full-size and does not animate or resize HWND");
+    widget_hover::Set(glass_scope::Notes,nullptr);SendMessageW(hwnd,WM_SETTINGCHANGE,0,0);
+    SendMessageW(hwnd,WM_MOUSEMOVE,0,center);
+    SendMessageW(hwnd,WM_MOUSELEAVE,0,0);
+    Sleep(20);SendMessageW(hwnd,WM_TIMER,hover_card::Timer,0);
+    ShowWindow(hwnd,SW_HIDE);
+    const auto hiddenPaints=paints;Sleep(40);SendMessageW(hwnd,WM_TIMER,hover_card::Timer,0);
+    Expect(paints==hiddenPaints&&!IsWindowVisible(hwnd),"hidden or desktop transition kills hover work");
+    MSG m{};bool timerPending=false;
+    while(PeekMessageW(&m,hwnd,WM_TIMER,WM_TIMER,PM_REMOVE))if(m.wParam==hover_card::Timer)timerPending=true;
+    // A previously posted WM_TIMER may survive KillTimer; the next interval
+    // must not post any continuing hover timer.
+    (void)timerPending;Sleep(40);
+    while(PeekMessageW(&m,hwnd,WM_TIMER,WM_TIMER,PM_REMOVE))
+        Expect(m.wParam!=hover_card::Timer,"no continuous hidden hover timer");
+    SelectObject(dc,prev);DeleteObject(dib);DeleteDC(dc);widget.Stop();
+    std::cout<<"DESKTOP_CARD_HOVER_PASS pane=1 fixedBounds=1 idleStopped=1 hiddenStopped=1 reduced="<<!animate<<"\n";
+    return 0;
+}
+}
 int main(int argc,char** argv){
     const auto initialAwareness=GetAwarenessFromDpiAwarenessContext(GetThreadDpiAwarenessContext());
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
@@ -791,6 +1131,22 @@ int main(int argc,char** argv){
         return 0;
     }
     Expect(SUCCEEDED(CoInitializeEx(nullptr,COINIT_APARTMENTTHREADED)),"COM");
+    if(argc==2&&(std::string(argv[1])=="--canvas-show-desktop"||std::string(argv[1])=="--desktop-close-menu"||std::string(argv[1])=="--desktop-card-hover")){
+        const bool closeMenu=std::string(argv[1])=="--desktop-close-menu";
+        const bool hoverCard=std::string(argv[1])=="--desktop-card-hover";
+        const auto name=L"LumeCanvasRecoveryTest-"+std::to_wstring(GetCurrentProcessId());
+        const HDESK desktop=CreateDesktopW(name.c_str(),nullptr,nullptr,0,GENERIC_ALL,nullptr);
+        Expect(desktop!=nullptr,"isolated Canvas recovery desktop");
+        int result=1;
+        std::thread run([&]{
+            Expect(SetThreadDesktop(desktop)!=FALSE,"bind Canvas recovery thread to isolated desktop");
+            Expect(SUCCEEDED(CoInitializeEx(nullptr,COINIT_APARTMENTTHREADED)),"Canvas recovery COM");
+            window_layer::contextReader=[] {return window_layer::Context{};};
+            result=hoverCard?DesktopCardHoverRegression():closeMenu?DesktopCloseMenuRegression():CanvasShowDesktopRegression();
+            window_layer::contextReader={};CoUninitialize();
+        });
+        run.join();CloseDesktop(desktop);CoUninitialize();return result;
+    }
     if(argc==2&&std::string(argv[1])=="--desktop-level"){
         const auto name=L"LumeWidgetLayerTest-"+std::to_wstring(GetCurrentProcessId());
         HDESK desktop=CreateDesktopW(name.c_str(),nullptr,nullptr,0,GENERIC_ALL,nullptr);Expect(desktop!=nullptr,"isolated layer desktop");
@@ -858,7 +1214,7 @@ int main(int argc,char** argv){
             ++panelRequests;return std::vector<LumeMaterialPanel>{{20,40,100,40,8},{20,90,100,40,8}};
         };
         NativeWidgetWindow first(GetModuleHandleW(nullptr),L"Performance verification",limits,ports);
-        ports.showCloseButton=false;
+        Expect(!ports.showCloseButton,"default widget has no upper-right close button");
         ports.materialBottomInset=[](float,float){return 36u;};
         NativeWidgetWindow second(GetModuleHandleW(nullptr),L"Shared material verification",limits,ports);
         Expect(!first.Handle()&&stats().users==0,"no resources before enable");
@@ -931,3 +1287,6 @@ int main(int argc,char** argv){
     FreeLibrary(glass);CoUninitialize();
     std::cout<<"native widget shared material lifecycle passed\n";
 }
+
+
+

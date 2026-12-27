@@ -3,6 +3,7 @@
 #include "platform/windows/material/acrylic_background.h"
 #include "platform/windows/dock/dock_window.h"
 #include "platform/windows/widget_ui/widget_corner.h"
+#include "platform/windows/widget_ui/widget_hover_settings.h"
 #include "platform/windows/lume_window_ids.h"
 #include "platform/windows/dock/dock_spring.h"
 #include "platform/windows/dock/dock_reflection.h"
@@ -172,7 +173,7 @@ std::size_t DockWindow::DropSlot(const std::vector<dock::Item>& items, float x, 
 }
 
 struct DockWindow::Impl {
-    struct Motion { DockSpring scale{1, 0}, offset, lift; };
+    struct Motion { DockSpring scale{1, 0}, offset, lift; bool dragScale=false; };
     HINSTANCE instance;
     DockWindowPorts ports;
     HWND icons = nullptr, bar = nullptr, attentionWindow = nullptr;
@@ -865,9 +866,12 @@ struct DockWindow::Impl {
             if (i == dragged) target = removing ? 0.f : DragScale;
             else if (magnify && items[i].kind != dock::Kind::Separator) {
                 const auto slot = Slot(rest, n, Spacing());
-                target = Magnification(std::abs(pointerRest - (slot.x + slot.width / 2)), Spacing());
+                target = widget_hover::ItemScale(glass_scope::Dock, Magnification(std::abs(pointerRest - (slot.x + slot.width / 2)), Spacing()));
             }
-            moving |= m.scale.Step(target, dt, MagnifyOmega, MagnifyZeta, .0005f, reducedMotion);
+            if(i==dragged)m.dragScale=true;
+            const bool scaleMoving=m.scale.Step(target,m.dragScale?dt:dt*widget_hover::Rate(glass_scope::Dock),MagnifyOmega,MagnifyZeta,.0005f,reducedMotion);
+            if(i!=dragged&&!scaleMoving)m.dragScale=false;
+            moving |= scaleMoving;
             moving |= m.offset.Step(0, dt, SlideOmega, SlideZeta, .05f, reducedMotion);
             moving |= m.lift.Step(i == dragged ? DragLift : 0.f, dt, SlideOmega, SlideZeta, .05f, reducedMotion);
         }
@@ -2236,7 +2240,7 @@ struct DockWindow::Impl {
             return message == WM_DPICHANGED ? 0 : DefWindowProcW(hwnd, message, w, l);
         case edition::Refresh:
             if(edition::compat.load()){self->material.Detach();self->lastMaterial={};}
-            if(self->visible)self->Paint();
+            if(self->visible){self->Paint();if(self->hovering)self->Animate();}
             return 0;
         case LumeAcrylicChangedMessage:
             if ((self->look.acrylic || edition::DrawnGlass(self->look.frosted)) && self->visible) self->Paint();
@@ -2407,3 +2411,4 @@ void DockWindow::CompleteRecycle(const std::string& targetPath, bool recycled) {
     impl_->CompleteRecycle(targetPath, recycled);
 }
 }  // namespace lume::platform::windows
+

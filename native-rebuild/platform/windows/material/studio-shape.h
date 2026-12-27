@@ -254,6 +254,11 @@ inline LumeStudioSettings Sanitized(LumeStudioSettings s) {
   s.frostTint = Limit(s.frostTint, 0, 100);
   s.frostBlur = Limit(s.frostBlur, 0, 100);
   s.frostBrightness = Limit(s.frostBrightness, 0, 100);
+  s.themeTintEnabled = s.themeTintEnabled ? 1u : 0u;
+  s.themeOpacity = Limit(s.themeOpacity, 0, 1);
+  s.blurGlassEnabled=s.blurGlassEnabled?1u:0u;
+  s.blurGlassRed=Limit(s.blurGlassRed,0,255);s.blurGlassGreen=Limit(s.blurGlassGreen,0,255);s.blurGlassBlue=Limit(s.blurGlassBlue,0,255);
+  s.blurGlassOpacity=Limit(s.blurGlassOpacity,0,1);s.blurGlassSoftness=Limit(s.blurGlassSoftness,0,100);s.blurGlassBrightness=Limit(s.blurGlassBrightness,0,100);
   return s;
 }
 

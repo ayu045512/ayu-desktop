@@ -45,13 +45,19 @@ public:
                     std::uint32_t rgb=0xffffff,float alpha=1);
     // Direct2D clip stack only; no extra surface, buffer or worker.
     bool PushClip(WidgetRect);
+    // Antialiased rounded clip for full-bleed artwork; nest with PushClip.
+    bool PushRoundedClip(WidgetRect,float radius);
     void PopClip();
     // Shifts later drawing by (dx, dy) DIPs until the next Offset or Begin.
     void Offset(float dx,float dy);
     // Uniform local-coordinate scaling, combined with Offset. Reset to 1 after
     // the scoped group; no extra raster surface is created.
     void Scale(float value);
+    // Outer centered visual presentation; leaves the feature's own Offset/
+    // Scale composition intact. Reset to 1 before drawing fixed hit guides.
+    void Presentation(float value,float centerX,float centerY);
     void Rounded(WidgetRect,float radius,std::uint32_t rgb,float alpha=1);
+    void Outline(WidgetRect,float radius,std::uint32_t colorA,std::uint32_t colorB,float alpha=1,float thickness=1);
     void DashedRounded(WidgetRect,float radius,std::uint32_t rgb,float alpha=1,float thickness=1);
     // The ellipse inscribed in the rect.
     void Ellipse(WidgetRect,std::uint32_t rgb,float alpha=1);
@@ -78,3 +84,4 @@ private:
     std::unique_ptr<State> state_;
 };
 }
+

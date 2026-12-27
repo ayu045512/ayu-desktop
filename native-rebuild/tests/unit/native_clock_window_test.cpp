@@ -99,6 +99,33 @@ void DigitalClockRegression() {
     using namespace lume;
     using namespace lume::platform::windows;
     ClockRenderer renderer;
+    // A prior seconds glyph must never survive a full render of a new
+    // second. Exercise the exact reported 21 -> 27 transition in a reused
+    // renderer AND reused pixel vector; compare against a fresh renderer.
+    for(const auto style:{clock::Style::Simple,clock::Style::LargeDate}) {
+        for(const auto material:{clock::kMaterialNone,clock::kMaterialFrosted}){
+            clock::Appearance appearance;appearance.material=material;
+            const SYSTEMTIME oldTime{2026,12,6,26,20,7,21,0};
+            const SYSTEMTIME newTime{2026,12,6,26,20,7,27,0};
+            ClockRenderer freshRenderer;
+            ClockBitmap reused,firstFrame,clean;
+            Check(renderer.Render(style,appearance,oldTime,96,reused,true,false,1.f),
+                  "old seconds 21 rendered for ghost regression");
+            firstFrame=reused;
+            Check(renderer.Render(style,appearance,newTime,96,reused,true,false,1.f)&&
+                  freshRenderer.Render(style,appearance,newTime,96,clean,true,false,1.f),
+                  "new seconds 27 rendered both reused and fresh");
+            Check(firstFrame.pixels!=clean.pixels,"old and new seconds differ");
+            Check(reused.width==clean.width&&reused.height==clean.height&&reused.pixels==clean.pixels,
+                  "clock 21 to 27 full repaint equals fresh 27 pixel for pixel");
+            for(unsigned iteration=0;iteration<6;++iteration){
+                Check(renderer.Render(style,appearance,oldTime,96,reused,true,false,1.f)&&
+                      renderer.Render(style,appearance,newTime,96,reused,true,false,1.f)&&
+                      reused.pixels==clean.pixels,"clock repeated seconds transitions do not retain old glyph");
+            }
+        }
+    }
+    std::cout<<"PASS clock reused 21->27 render matches fresh renderer exactly\n";
     SYSTEMTIME time{2026,11,4,26,19,10,58,0};
     for(const auto style:{clock::Style::Simple,clock::Style::LargeDate}) {
         ClockBitmap first,second;

@@ -36,13 +36,13 @@ api.postMessage=command=>{
      settings={...settings,revision:settings.revision+1,updateReminders:command.value};
      queueMicrotask(()=>receive(settings));
    }else if(command.action==="checkUpdate"){
-     settings={...settings,revision:settings.revision+1,update:{status:"available",version:"1.0.0.3",progress:0}};
+     settings={...settings,revision:settings.revision+1,update:{status:"available",version:"1.0.1.3",progress:0}};
      queueMicrotask(()=>receive(settings));
    }else if(command.action==="downloadUpdate"){
-     settings={...settings,revision:settings.revision+1,busy:true,update:{status:"downloading",version:"1.0.0.3",progress:53}};
+     settings={...settings,revision:settings.revision+1,busy:true,update:{status:"downloading",version:"1.0.1.3",progress:53}};
      queueMicrotask(()=>receive(settings));
    }else if(command.action==="installUpdate"){
-     settings={...settings,revision:settings.revision+1,busy:false,update:{status:"installing",version:"1.0.0.3",progress:100}};
+     settings={...settings,revision:settings.revision+1,busy:false,update:{status:"installing",version:"1.0.1.3",progress:100}};
      queueMicrotask(()=>receive(settings));
    }
  }
@@ -67,7 +67,7 @@ window.addEventListener("load",async()=>{
   await tick(70);
   q('[data-settings-action=checkUpdate]').click();
   await tick(70);
-  check(updateCommands.some(c=>c.action==="checkUpdate")&&q('[data-update-status]').textContent.includes("1.0.0.3"),"manual update checks and result");
+  check(updateCommands.some(c=>c.action==="checkUpdate")&&q('[data-update-status]').textContent.includes("1.0.1.3"),"manual update checks and result");
   q('[data-settings-action=openRelease]').click();
   q('[data-settings-action=rollback]').click();
   check(updateCommands.some(c=>c.action==="openRelease")&&updateCommands.some(c=>c.action==="rollback"),"official fallback and rollback commands");
@@ -84,7 +84,7 @@ window.addEventListener("load",async()=>{
   q('[data-view-update-progress]').click();
   await tick(40);
   check(q('.lume-modal').open&&q('[data-lume-modal-progress]').value===53,"reopen live download progress");
-  settings={...settings,revision:settings.revision+1,busy:false,update:{status:"ready",version:"1.0.0.3",progress:100}};
+  settings={...settings,revision:settings.revision+1,busy:false,update:{status:"ready",version:"1.0.1.3",progress:100}};
   receive(settings);
   await tick(80);
   check(q('.lume-modal').open&&q('[data-lume-modal-progress]').hidden&&!q('[data-lume-modal-primary]').disabled,"verified ready prompts for explicit install");
@@ -94,10 +94,10 @@ window.addEventListener("load",async()=>{
   await tick(80);
   check(updateCommands.filter(c=>c.action==="installUpdate").length===1,"explicit update command only once");
   if(q('.lume-modal').open)q('[data-lume-modal-close]').click();
-  settings={...settings,revision:settings.revision+1,busy:true,update:{status:"downloading",version:"1.0.0.3",progress:20}};
+  settings={...settings,revision:settings.revision+1,busy:true,update:{status:"downloading",version:"1.0.1.3",progress:20}};
   receive(settings);
   await tick(80);
-  settings={...settings,revision:settings.revision+1,busy:false,error:"update-timeout",update:{status:"error",version:"1.0.0.3",progress:0}};
+  settings={...settings,revision:settings.revision+1,busy:false,error:"update-timeout",update:{status:"error",version:"1.0.1.3",progress:0}};
   receive(settings);
   await tick(80);
   check(q('.lume-modal').open&&q('[data-lume-modal-body]').textContent.includes("GitHub"),"update failure dialog explains manual GitHub fallback");

@@ -355,7 +355,8 @@ float4 main(float4 position : SV_POSITION, float2 uv : TEXCOORD0) : SV_TARGET {
   // captured colour over whatever is underneath at presentation time.
   float4 outside = edgeControl2.w > 0.5 ? float4(0.0, 0.0, 0.0, shadow)
                                        : shadowPixel(fallback, saturate(direct.a), shadow);
-  if (coverage <= 0.0) return outside;
+  float themeOpacity = readability.w > 0.5 ? saturate(readability.z) : 1.0;
+  if (coverage <= 0.0) return outside * themeOpacity;
   if (direct.a < 0.0001) return float4(0.0, 0.0, 0.0, 0.0);
 
   float inside = -distanceCss;
@@ -447,7 +448,7 @@ float4 main(float4 position : SV_POSITION, float2 uv : TEXCOORD0) : SV_TARGET {
   colour = saturate(colour * (1.0 - saturate(darkEdge)));
 
   float alpha = coverage * saturate(direct.a);
-  return float4(colour * alpha, alpha) + outside * (1.0 - alpha);
+  return (float4(colour * alpha, alpha) + outside * (1.0 - alpha)) * themeOpacity;
 }
 )";
 

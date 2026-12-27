@@ -13,7 +13,11 @@
 namespace lume::platform::windows::widget_corner {
 inline constexpr float Minimum=0,Maximum=48,Default=22;  // DIP
 // Room for every kind's added widgets (glass_scope::ForInstance).
-inline constexpr std::size_t Scopes=glass_scope::TodayTodoExtraBase+glass_scope::InstancesPerKind;
+inline constexpr std::size_t Scopes=std::max<std::size_t>(
+    glass_scope::TodayTodoExtraBase+glass_scope::InstancesPerKind,
+    glass_scope::ForInstance(glass_scope::CanvasGameCover,glass_scope::InstancesPerKind-1)+1);
+static_assert(Scopes>glass_scope::ForInstance(glass_scope::CanvasGameCover,15),
+    "every game-cover instance must store its own radius");
 // Stored as the radius plus one, so that zero-initialised means no choice.
 // Atomic because renderers may read from a worker thread.
 inline std::array<std::atomic<float>,Scopes>& Stored() {

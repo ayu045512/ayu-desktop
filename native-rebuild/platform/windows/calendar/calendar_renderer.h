@@ -35,6 +35,8 @@ struct CalendarRenderState {
     const todo::ILocalTimePort* time=nullptr;
     todo::Millis now=0;
     std::wstring todoStatus;
+    bool selectionHot=false;
+    float presentation=1.f;
 };
 struct CalendarPickerRenderState { int year=2026,month=1,focus=3; bool editing=false; std::wstring draft; calendar::Date selected,today; std::size_t caret=0; bool selectAll=false,materialReady=false,opaque=false; };
 // Shared Segoe UI / YaHei UI foreground. WidgetMaterialRuntime composes native
@@ -52,3 +54,5 @@ private:
     std::unique_ptr<State> state_;
 };
 } // namespace lume::platform::windows
+
+

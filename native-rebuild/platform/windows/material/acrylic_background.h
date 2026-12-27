@@ -14,6 +14,7 @@ struct AcrylicSettings {
     unsigned grain = 12;
     bool liquid=false;
     LumeStudioSettings optics=LumeStudioSettingsDefaults;
+    bool diffuse=false; // Soft translucent veil, no desktop image sampling.
 };
 
 inline constexpr UINT LumeAcrylicChangedMessage = WM_APP + 0x6b2;

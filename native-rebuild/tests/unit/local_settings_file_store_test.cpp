@@ -5,6 +5,7 @@
 #include <filesystem>
 #include <iostream>
 #include <stdexcept>
+#include <vector>
 
 namespace {
 namespace fs = std::filesystem;
@@ -96,6 +97,13 @@ void DataDirectoryRegression(const fs::path& root, LocalSettingsFileStore& files
     write(legacy / "todo-data" / "local" / "todo-data.json.corrupt", "quarantine");
     write(legacy / "application-settings.json", "{}");
     write(legacy / "dock-preferences.json.bak", "backup");
+    // The new widgets and the one-time update receipt are profile-owned;
+    // their explicitly named sidecars migrate with the same existing mechanism.
+    const std::vector<std::string> newProfileFiles{
+        "whats-new.json","canvasRing.json","canvasRing.json.apps","canvasSystem.json","canvasSystem.json.system-slots",
+        "canvasSteam.json","canvasSteam.json.games","canvasContainer.json","canvasContainer.json.container",
+        "canvasGameCover.json","canvasGameCover.json.gamecover","canvasGameCover.instance-15.json","canvasGameCover.instance-15.json.gamecover"};
+    for(const auto& name:newProfileFiles)write(legacy / name,"synthetic "+name);
     write(legacy / "countdown-preferences.json.instance-2.json", "second");
     write(legacy / "countdown-preferences.json.instance-2.json.event", "event");
     write(legacy / "todo-data" / "local" / "todo-data.json", "todos");
@@ -122,6 +130,8 @@ void DataDirectoryRegression(const fs::path& root, LocalSettingsFileStore& files
            contains(target / "todo-data" / "local" / "todo-data.json", "todos") &&
            contains(target / "todo-data" / "local" / "todo-data.json.corrupt", "quarantine"),
            "settings, backups, widget instance sidecars and to-dos arrive together");
+    for(const auto& name:newProfileFiles)
+        Expect(contains(target / name,"synthetic "+name),"new desktop settings and update receipt follow profile data");
     Expect(contains(legacy / "WebView2" / "cache", "browser") &&
            contains(legacy / "shell-items" / "bin.lnk", "shortcut") && contains(legacy / "personal.json", "private") &&
            !fs::exists(target / "WebView2") && !fs::exists(target / "shell-items") && !fs::exists(target / "personal.json") &&

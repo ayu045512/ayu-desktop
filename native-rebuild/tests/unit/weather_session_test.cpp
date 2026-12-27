@@ -4,6 +4,7 @@
 #include "platform/windows/weather/weather_tooltip.h"
 #include "platform/windows/weather/weather_view.h"
 #include "platform/windows/material/material_api.h"
+#include "platform/windows/edition.h"
 #include "weather_fixtures.h"
 #include "material_release_wait.h"
 #include <objbase.h>
@@ -74,7 +75,21 @@ int main(){
         while(stats().devices!=expected&&GetTickCount64()<deadline)Pump(5);
         return stats().devices==expected;
     };
+    // The compatible drawn glass path is the production choice on every
+    // supported OS. It owns no capture lease/device; if the production policy
+    // enables native capture again this fixture still checks exact sharing.
+    const auto expectedLease=[](const widget::Preferences& p)->unsigned{
+        return p.enabled&&!p.acrylic&&!p.solid&&!p.transparent&&!edition::DrawnGlass(p.frosted)?1u:0u;
+    };
+    const auto resources=[&](unsigned leases){
+        return stats().users==leases&&waitDevices(leases?1u:0u)&&stats().users==leases;
+    };
     std::atomic<int> live=0,requests=0;std::atomic<bool> block=false;Files files;
+    const auto waitBackend=[&]{
+        const auto deadline=GetTickCount64()+2000;
+        while(live!=1&&GetTickCount64()<deadline)Pump(5);
+        return live==1;
+    };
     weather::Preferences initial;initial.window.locked=true;
     Expect(weather::EncodePreferences(initial,files.data["weather.json"]),"locked input fixture");
     const auto factory=[&]{return std::make_unique<Backend>(live,requests,block);};
@@ -84,6 +99,7 @@ int main(){
         Expect(session.Restore()&&!session.Running()&&live==0,"disabled restore does not allocate backend");
         auto reply=session.HandlePage(PageCommand::WeatherEnable);
         Expect(reply&&reply->find(L"\"saved\":true")!=std::wstring::npos&&session.Running(),"production native window enabled and saved");
+        Expect(resources(expectedLease(session.Snapshot().window)),"weather starts with exact production material resources");
         for(int i=0;i<100&&!session.Reading().snapshot;++i)Pump(10);
         Expect(session.Reading().snapshot&&session.Reading().snapshot->cityId=="auto","worker result reaches native UI");
         const auto tip=Tooltip(session.Handle());Expect(tip!=nullptr,"native tooltip attached");
@@ -114,7 +130,7 @@ int main(){
         Expect(SendMessageW(tip,TTM_HITTESTW,0,reinterpret_cast<LPARAM>(&locationHit))!=FALSE&&locationHit.ti.uId==1,
             "long city label is inside the native overview hover region");
         Expect(overview.rect.top>=MulDiv(24,static_cast<int>(dpi),96),
-            "full-location hover region starts below the close control");
+            "full-location hover region preserves header spacing");
         const auto point=MAKELPARAM(rect.right-MulDiv(39,static_cast<int>(dpi),96),MulDiv(12,static_cast<int>(dpi),96));
         const int beforeClick=requests;
         SendMessageW(hwnd,WM_MOUSEMOVE,0,point);
@@ -143,21 +159,20 @@ int main(){
         Expect(session.Snapshot().window.frosted&&requests==calls,"material change retains weather backend and avoids fetch");
         block=true;session.HandlePage(PageCommand::WeatherRefresh);Pump(25);
         Expect(session.Snapshot().city=="geo-1809103"&&session.Snapshot().window.frosted,"refresh retains the district and appearance");
-        const auto closePoint=MAKELPARAM(rect.right-MulDiv(16,static_cast<int>(dpi),96),MulDiv(14,static_cast<int>(dpi),96));
         const auto beforeClose=requests.load();const auto start=GetTickCount64();
-        SendMessageW(hwnd,WM_MOUSEMOVE,0,closePoint);
-        SendMessageW(hwnd,WM_LBUTTONDOWN,MK_LBUTTON,closePoint);SendMessageW(hwnd,WM_LBUTTONUP,0,closePoint);
+        // Shared widget X is gone; exercise the same close lifecycle action
+        // that the right-click menu dispatches without any global input.
+        SendMessageW(hwnd,WM_CLOSE,0,0);
         Expect(GetTickCount64()-start<500&&!session.Running()&&!session.Handle()&&live==0&&!session.Reading().snapshot,"close cancels and joins in-flight work");
-        Expect(requests==beforeClose,"header close hitbox is separate from refresh");
+        Expect(requests==beforeClose,"close lifecycle action never dispatches a refresh");
         Expect(!IsWindow(tip),"close releases tooltip and subclass");
         Expect(released(),"close releases weather material lease and GPU resources");
         Expect(!session.Snapshot().window.enabled,"native close persisted");
         block=false;
         for(int i=0;i<15;++i){
             session.HandlePage(PageCommand::WeatherEnable);
-            // Attach returns after creating its lease; the worker acquires the
-            // shared graphics device asynchronously, before its first frame.
-            Expect(stats().users==1&&waitDevices(1),"one weather session has one material lease");
+            Expect(session.Running()&&waitBackend()&&resources(expectedLease(session.Snapshot().window)),
+                "one weather session has its backend and exact production material resources");
             session.HandlePage(PageCommand::WeatherDisable);
             Expect(live==0&&!session.Handle(),"repeated lifecycle releases backend and window");
             Expect(released(),"repeated lifecycle releases shared material resources");
@@ -171,14 +186,16 @@ int main(){
         shell::PerformanceSession performance(GetModuleHandleW(nullptr),"performance.json",{},[]{},&files);
         shell::AlmanacSession almanac(GetModuleHandleW(nullptr),"almanac.json",{},[]{},&files);
         performance.HandlePage(PageCommand::PerformanceEnable);almanac.HandlePage(PageCommand::AlmanacEnable);
-        Expect(performance.Running()&&almanac.Running()&&stats().users==3&&waitDevices(1),
-            "weather, performance and almanac share one GPU device with independent business lifetimes");
+        const auto otherLeases=expectedLease(performance.Snapshot())+expectedLease(almanac.Snapshot());
+        const auto allLeases=otherLeases+expectedLease(restored.Snapshot().window);
+        Expect(performance.Running()&&almanac.Running()&&waitBackend()&&resources(allLeases),
+            "three independent sessions have exact production material leases and shared device count");
         const auto calendarRevision=almanac.DataRevision();
         restored.HandlePage(PageCommand::WeatherCityBeijing);
-        Expect(performance.Running()&&almanac.DataRevision()==calendarRevision&&stats().users==3,"weather city change does not restart other components");
+        Expect(performance.Running()&&almanac.Running()&&almanac.DataRevision()==calendarRevision&&resources(allLeases),"weather city change does not restart other components or change material resources");
         restored.Shutdown();
-        Expect(live==0&&performance.Running()&&almanac.Running()&&stats().users==2&&stats().devices==1,
-            "closing weather releases network backend without closing shared device used by other widgets");
+        Expect(live==0&&performance.Running()&&almanac.Running()&&resources(otherLeases),
+            "closing weather releases its backend and material resources without affecting other widgets");
         almanac.Shutdown();performance.Shutdown();
         Expect(released(),"last of three sessions releases all shared material resources");
     }
@@ -208,3 +225,6 @@ int main(){
     }
     FreeLibrary(glass);CoUninitialize();std::cout<<"weather session persistence, cancellation and rollback passed\n";
 }
+
+
+

@@ -100,6 +100,7 @@ int main() {
     HWND host = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, wc.lpszClassName, L"", WS_POPUP, work.left, work.top,
                                 work.right - work.left, work.bottom - work.top, nullptr, nullptr, wc.hInstance, nullptr);
     CreateWindowExW(0, view.lpszClassName, L"", WS_CHILD, 0, 0, 1, 1, host, nullptr, wc.hInstance, nullptr);
+    lume::platform::windows::desktop_level::MarkFixtureDesktopHost(host);
     ShowWindow(host, SW_SHOWNOACTIVATE);
     Pump(150);
     // A desktop widget with white foreground strokes.

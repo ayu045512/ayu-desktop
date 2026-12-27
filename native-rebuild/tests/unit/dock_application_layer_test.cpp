@@ -114,6 +114,7 @@ int HandoffRecoveryScenario() {
     Check(GetMonitorInfoW(monitor,&info)!=FALSE,"read isolated monitor bounds");
     const auto desktop=Window(L"FixtureHandoffDesk",info.rcMonitor,WS_POPUP|WS_VISIBLE);
     Window(L"SHELLDLL_DefView",{0,0,1,1},WS_CHILD,desktop);
+    desktop_level::MarkFixtureDesktopHost(desktop);
     const auto max=Window(L"FixtureHandoffMax",info.rcWork,WS_OVERLAPPEDWINDOW|WS_VISIBLE|WS_MAXIMIZE);
     const auto tray=Window(L"Shell_TrayWnd",{info.rcMonitor.left,info.rcMonitor.bottom-40,info.rcMonitor.right,info.rcMonitor.bottom},WS_POPUP|WS_VISIBLE);
     const RECT smallBounds{info.rcWork.left+40,info.rcWork.top+40,info.rcWork.left+430,info.rcWork.top+300};
@@ -215,6 +216,7 @@ int LiveIdle(bool fixture, bool frosted = false) {
     GetMonitorInfoW(MonitorFromPoint({0, 0}, MONITOR_DEFAULTTOPRIMARY), &info);
     const HWND host = fixture ? Window(L"LumeProbeIdleDesktop", info.rcWork) : desktop_level::Host();
     const HWND view = fixture ? Window(L"SHELLDLL_DefView", {0, 0, 1, 1}, WS_CHILD, host) : nullptr;
+    if(fixture)desktop_level::MarkFixtureDesktopHost(host);
     if (fixture) { ShowWindow(host, SW_SHOW); SetForegroundWindow(host); }
     Check(WaitFor([&] { return desktop_level::IsDesktopForegroundWindow(GetForegroundWindow(), host); }, fixture ? 30000 : 0),
         "activate desktop before starting live idle probe");
@@ -366,6 +368,7 @@ int HiddenTaskbarScenario() {
     Check(GetMonitorInfoW(MonitorFromPoint({0,0},MONITOR_DEFAULTTOPRIMARY),&info),"monitor for hidden taskbar fixture");
     const auto host=Window(L"LumeHiddenModeDesktop",info.rcMonitor,WS_POPUP|WS_VISIBLE);
     Window(L"SHELLDLL_DefView",{0,0,1,1},WS_CHILD,host);
+    desktop_level::MarkFixtureDesktopHost(host);
     const auto app=Window(L"LumeHiddenModeApp",info.rcWork,WS_OVERLAPPEDWINDOW);
     window_layer::Context policy{}; policy.foreground=host;
     window_layer::contextReader=[&]{return policy;};
@@ -481,7 +484,7 @@ int HiddenTaskbarScenario() {
     lume::taskbar::dockOwner=DockOwner::Inactive;
     DestroyWindow(app);DestroyWindow(host);CoUninitialize();return 0;
 }
-int NativeTaskbarScenario() {
+int NativeTaskbarScenario(bool isolatedLock=false) {
     Check(SUCCEEDED(CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED)), "start isolated real native lock fixture");
     MONITORINFO info{sizeof(info)};
     Check(GetMonitorInfoW(MonitorFromPoint({0,0},MONITOR_DEFAULTTOPRIMARY),&info), "read fixture display");
@@ -490,7 +493,13 @@ int NativeTaskbarScenario() {
     context.foreground=app; context.foreignForeground=true; context.foregroundBounds=info.rcWork;
     window_layer::contextReader=[&]{return context;};
     window_layer::Start();
-    DockWindow standard(GetModuleHandleW(nullptr),{});
+    // The explicit manual probe still reads Explorer's real lock setting.
+    // Automated verification injects only that read through the existing port.
+    bool simulatedUnlock=false;
+    unsigned lockReads=0;
+    DockWindowPorts ports{};
+    if(isolatedLock)ports.nativeTaskbarUnlocked=[&]{++lockReads;return simulatedUnlock;};
+    DockWindow standard(GetModuleHandleW(nullptr),std::move(ports));
     DockAppearance look;
     look.hideWhenNativeTaskbarUnlocked=look.transparent=true;
     const std::vector<Item> items{{Kind::Launchpad}};
@@ -498,11 +507,38 @@ int NativeTaskbarScenario() {
     const auto visible=[](const DockWindow& w){return IsWindowVisible(w.Handle()) && IsWindowVisible(w.BarHandle());};
     const auto hidden=[](const DockWindow& w){return !IsWindowVisible(w.Handle()) && !IsWindowVisible(w.BarHandle());};
     Check(visible(standard), "both large Dock layers initially visible with native taskbar locked");
-    std::puts("NATIVE_LOCK_READY"); std::fflush(stdout);
-    Check(WaitFor([&]{return hidden(standard);},8400), "native Explorer unlock hides both large Dock layers");
-    std::puts("NATIVE_LOCK_BOTH_HIDDEN"); std::fflush(stdout);
-    Check(WaitFor([&]{return visible(standard);},8400), "native Explorer relock restores both large Dock layers");
-    std::puts("PASS real Windows taskbar unlock and relock for both large Dock layers");
+    if(isolatedLock){
+        const HWND icons=standard.Handle(),bar=standard.BarHandle(),foreground=GetForegroundWindow();
+        const RECT bounds=standard.ScreenBounds();
+        Check(!IsRectEmpty(&bounds),"isolated lock starts with nonempty geometry");
+        for(unsigned cycle=0;cycle<12;++cycle){
+            const auto before=lockReads;
+            simulatedUnlock=true;
+            Check(WaitFor([&]{return hidden(standard);},1200)&&lockReads>before,
+                  "native lock watcher observes unlock and hides both large Dock layers");
+            // A normal desktop-layer recovery request cannot reopen either
+            // window while the native bar intentionally owns the slot.
+            SendMessageW(icons,desktop_level::Message(),0,0);
+            SendMessageW(bar,desktop_level::Message(),0,0);
+            Check(hidden(standard),"native unlock survives desktop restack");
+            const auto hiddenReads=lockReads;
+            simulatedUnlock=false;
+            Check(WaitFor([&]{return visible(standard);},1200)&&lockReads>hiddenReads,
+                  "native lock watcher observes relock and restores both large Dock layers");
+            const RECT restored=standard.ScreenBounds();
+            Check(standard.Handle()==icons&&standard.BarHandle()==bar&&EqualRect(&bounds,&restored),
+                  "native relock preserves original Dock HWNDs and geometry");
+            BelowApplication(standard,app,"native relock remains below the ordinary application");
+            Check(GetForegroundWindow()==foreground,"native lock watcher never activates the Dock");
+        }
+        std::puts("PASS isolated native lock watcher: 12 unlock/relock cycles, same HWNDs and geometry");
+    }else{
+        std::puts("NATIVE_LOCK_READY"); std::fflush(stdout);
+        Check(WaitFor([&]{return hidden(standard);},8400), "native Explorer unlock hides both large Dock layers");
+        std::puts("NATIVE_LOCK_BOTH_HIDDEN"); std::fflush(stdout);
+        Check(WaitFor([&]{return visible(standard);},8400), "native Explorer relock restores both large Dock layers");
+        std::puts("PASS real Windows taskbar unlock and relock for both large Dock layers");
+    }
     standard.Stop();window_layer::Stop();window_layer::contextReader={};
     DestroyWindow(app);CoUninitialize();return 0;
 }
@@ -525,6 +561,7 @@ int Scenario() {
     const UINT flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE;
     HWND host = Window(L"LumeDockApplicationHost", info.rcMonitor);
     HWND view = Window(L"SHELLDLL_DefView", {0, 0, 1, 1}, WS_CHILD, host);
+    desktop_level::MarkFixtureDesktopHost(host);
     ShowWindow(host, SW_SHOWNOACTIVATE);
     HWND browser = Window(L"LumeProbeBrowser", info.rcWork, WS_OVERLAPPEDWINDOW);
     ShowWindow(browser, SW_SHOWMAXIMIZED);
@@ -823,6 +860,7 @@ int Scenario() {
     HWND launchpad = Window(L"LumeDockLaunchpad", info.rcWork);
     SetWindowPos(launchpad, HWND_TOP, 0, 0, 0, 0, flags | SWP_SHOWWINDOW);
     HWND search = Window(L"LumeProbeLaunchpadSearch", {0, 0, 200, 40}, WS_POPUP | WS_VISIBLE, launchpad);
+    SetPropW(search,L"LumeLaunchpadSearch",reinterpret_cast<HANDLE>(1));
     Check(dock.Show(items, true), "show during launchpad interaction");
     Check(desktop_level::Above(dock.Handle(), launchpad) && desktop_level::Above(dock.Handle(), search),
           "launchpad and its owned search do not suppress Dock interaction");
@@ -850,6 +888,7 @@ int Scenario() {
     BelowApplication(dock, browser, "missing host cannot raise Dock over application");
     host = Window(L"LumeDockApplicationHost", info.rcMonitor);
     view = Window(L"SHELLDLL_DefView", {0, 0, 1, 1}, WS_CHILD, host);
+    desktop_level::MarkFixtureDesktopHost(host);
     ShowWindow(host, SW_SHOWNOACTIVATE);
     SetWindowPos(host, HWND_BOTTOM, 0, 0, 0, 0, flags);
     ShowWindow(browser, SW_HIDE);
@@ -1242,9 +1281,11 @@ int wmain(int argc, wchar_t** argv) {
         CloseDesktop(desktop);return static_cast<int>(code);
     }
     if (argc > 1 && wcscmp(argv[1], L"--native-lock-scenario") == 0) return NativeTaskbarScenario();
+    if (argc > 1 && wcscmp(argv[1], L"--native-lock-isolated-scenario") == 0) return NativeTaskbarScenario(true);
     if (argc > 1 && wcscmp(argv[1], L"--hidden-taskbar-scenario") == 0) return HiddenTaskbarScenario();
     const bool hiddenTaskbar = argc > 1 && wcscmp(argv[1], L"--hidden-taskbar") == 0;
-    const bool nativeLock = argc > 1 && wcscmp(argv[1], L"--native-lock") == 0;
+    const bool isolatedNativeLock = argc > 1 && wcscmp(argv[1], L"--native-lock-isolated") == 0;
+    const bool nativeLock = isolatedNativeLock || (argc > 1 && wcscmp(argv[1], L"--native-lock") == 0);
     const bool tray=argc>1&&wcscmp(argv[1],L"--tray")==0;
     if (nativeLock || hiddenTaskbar || tray) {
         const std::wstring name = L"LumeDockModeTest-" + std::to_wstring(GetCurrentProcessId());
@@ -1252,7 +1293,8 @@ int wmain(int argc, wchar_t** argv) {
         Check(desktop != nullptr, "create distinct Dock test desktop");
         DWORD code = 1;
         {
-            Child scenario(nativeLock ? L"--native-lock-scenario" : hiddenTaskbar ? L"--hidden-taskbar-scenario" : L"--tray-scenario", std::wstring(L"WinSta0\\") + name);
+            Child scenario(isolatedNativeLock ? L"--native-lock-isolated-scenario" : nativeLock ? L"--native-lock-scenario" :
+                hiddenTaskbar ? L"--hidden-taskbar-scenario" : L"--tray-scenario", std::wstring(L"WinSta0\\") + name);
             Check(WaitForSingleObject(scenario.process.hProcess, nativeLock ? 20000 : 12000) == WAIT_OBJECT_0, "Dock mode/tray fixture completes");
             Check(GetExitCodeProcess(scenario.process.hProcess, &code), "read Dock mode/tray fixture result");
         }

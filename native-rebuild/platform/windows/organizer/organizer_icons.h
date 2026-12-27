@@ -41,6 +41,8 @@ public:
     // the wanted paths/DPI change. Successful icons are never re-extracted.
     bool RetryMissing();
     std::shared_ptr<const WidgetBitmap> Find(const std::wstring&)const;
+    // Distinguish a completed decode miss from a cold/pending request.
+    bool KnownMissing(const std::wstring&)const;
     std::size_t CachedPaths()const;
     // Stop pending extraction and callbacks while keeping the bounded completed
     // bitmap cache for a quick feature off/on cycle. Stop still releases it all.

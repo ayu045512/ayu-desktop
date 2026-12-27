@@ -14,7 +14,7 @@ set_target_properties(lume-dock-snapshot-cache-test PROPERTIES RUNTIME_OUTPUT_DI
 lume_enable_native_warnings(lume-dock-snapshot-cache-test)
 add_test(NAME lume-dock-snapshot-cache-test COMMAND lume-dock-snapshot-cache-test)
 set_tests_properties(lume-dock-snapshot-cache-test PROPERTIES TIMEOUT 25 RUN_SERIAL TRUE LABELS "isolated;dock")
-add_executable(lume-window-layer-policy-test window_layer_policy_test.cpp)
+add_executable(lume-window-layer-policy-test window_layer_policy_test.cpp ${CMAKE_SOURCE_DIR}/core/ui/webview_lifecycle.cpp)
 target_include_directories(lume-window-layer-policy-test PRIVATE ${CMAKE_SOURCE_DIR})
 target_compile_definitions(lume-window-layer-policy-test PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX)
 target_link_libraries(lume-window-layer-policy-test PRIVATE user32 gdi32 shell32 dwmapi comctl32)

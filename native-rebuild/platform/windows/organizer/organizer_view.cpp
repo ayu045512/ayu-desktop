@@ -2,6 +2,7 @@
 #include "platform/windows/organizer/organizer_motion.h"
 #include "platform/windows/organizer/organizer_text.h"
 #include "platform/windows/widget_ui/text_fit.h"
+#include "platform/windows/material/selection_outline.h"
 #include <algorithm>
 #include <cmath>
 #include <numeric>
@@ -100,6 +101,43 @@ WidgetRect IconBounds(WidgetRect r,bool collapsed,bool list,float scale=1,float 
         icon.y=std::clamp(icon.y,viewport->y,viewport->y+viewport->height-icon.height);
     }
     return icon;
+}
+// Full small raised glass card: icon and permanent filename share the
+// same body as Dynamic Storage Box. The caller clips to its exclusive slot.
+void HoverPlaque(WidgetCanvas& canvas,WidgetRect tile,float strength){
+    strength=std::clamp(strength,0.f,1.f);
+    if(strength<=.005f||tile.width<4||tile.height<4)return;
+    const float corner=std::clamp(std::min(tile.width,tile.height)*.18f,3.f,10.f);
+    for(int i=3;i>=1;--i){
+        const float spread=static_cast<float>(i)*1.5f;
+        canvas.Rounded({tile.x-spread,tile.y+2-spread,tile.width+2*spread,tile.height+2*spread},
+            corner+spread,0x102230,.045f*strength);
+    }
+    canvas.Rounded(tile,corner,0xf6fbff,.37f*strength);
+    canvas.Rounded({tile.x+1.3f,tile.y+1.3f,std::max(0.f,tile.width-2.6f),std::max(0.f,tile.height-2.6f)},
+        std::max(2.f,corner-1),0xb5cbd8,.22f*strength);
+    canvas.Line(tile.x+corner,tile.y+1,tile.x+tile.width-corner,tile.y+1,0xffffff,.86f*strength,1.2f);
+    canvas.Line(tile.x+corner,tile.y+tile.height-1,tile.x+tile.width-corner,tile.y+tile.height-1,
+        0x243948,.33f*strength,1);
+    const auto outline=selection_outline::Get();
+    if(outline.mode!=selection_outline::Mode::Off)
+        canvas.Outline({tile.x+.7f,tile.y+.7f,tile.width-1.4f,tile.height-1.4f},std::max(2.f,corner-.7f),
+            outline.colorA,outline.mode==selection_outline::Mode::Solid?outline.colorA:outline.colorB,.88f*strength,1.2f);
+}
+WidgetRect Intersect(WidgetRect a,WidgetRect b){
+    const float x=std::max(a.x,b.x),y=std::max(a.y,b.y);
+    return {x,y,std::max(0.f,std::min(a.x+a.width,b.x+b.width)-x),
+        std::max(0.f,std::min(a.y+a.height,b.y+b.height)-y)};
+}
+void SelectionMarker(WidgetCanvas& canvas,WidgetRect icon){
+    // Multiselect/keyboard focus is still visible, but never pins a glass tile.
+    const float size=std::clamp(icon.width*.23f,6.f,10.f);
+    const WidgetRect mark{icon.x+icon.width-size,icon.y+1,size,size};
+    canvas.Ellipse(mark,0x263744,.90f);
+    canvas.Line(mark.x+size*.23f,mark.y+size*.53f,mark.x+size*.43f,mark.y+size*.73f,
+        0xffffff,.96f,1.f);
+    canvas.Line(mark.x+size*.43f,mark.y+size*.73f,mark.x+size*.77f,mark.y+size*.30f,
+        0xffffff,.96f,1.f);
 }
 void CountBadge(WidgetCanvas& canvas,WidgetRect icon,std::size_t count,WidgetRect clip){
     if(!count||clip.width<24||clip.height<20)return;
@@ -366,39 +404,73 @@ void DrawOrganizer(WidgetCanvas& canvas,float width,float height,const organizer
             Outline(canvas,{slot.x+2,slot.y+2,slot.width-4,slot.height-4},7,.45f*motion->feedback,1.2f);
         }
     }
-    const auto drawCell=[&](std::size_t index,WidgetRect r,float scale,float lift,bool floating,bool showName=true){
+    const auto drawCell=[&](std::size_t index,WidgetRect r,float scale,float lift,bool floating,float highlight=0,bool showName=true){
         if(index>=collection.items.size())return;
         // Shell extraction belongs to OrganizerIconCache, never this paint path.
-        const auto icon=IconBounds(r,layout.collapsed,list,scale,lift,
-            motion&&!floating?&layout.viewport:nullptr,iconScale,collection.showNames);
-        if(!Intersects(r,layout.viewport)&&(!motion||!Intersects(icon,layout.viewport)))return;
         const bool selected=std::find(view.selection.begin(),view.selection.end(),index)!=view.selection.end();
         const bool hot=hover&&*hover==index,chosen=selected||(view.selected&&*view.selected==index);
         const auto& item=collection.items[index];
-        // As on the Windows desktop: a pale tile under the pointer, a stronger
-        // blue one with an edge when selected. A dragged icon carries none.
-        // Leave room for the lifted icon and all lines of its label.
-        if((hot||chosen)&&!floating){
-            WidgetRect tile{r.x+1,r.y+1,r.width-2,r.height-2};
-            if(!list&&!layout.collapsed){
-                const float top=r.y+2.34f*iconScale-8;
-                tile={r.x-4,top,r.width+8,r.y+r.height-1-top};
-                // A fully visible first row keeps its whole outline: the icon is
-                // held inside the viewport there anyway (IconBounds).
-                const auto v=layout.viewport;
-                if(r.y>=v.y&&tile.y<v.y+1){tile.height-=v.y+1-tile.y;tile.y=v.y+1;}
+        const bool named=!layout.collapsed&&showName&&collection.showNames;
+        const bool hoverEligible=!floating&&(!motion||(!motion->external&&motion->count==0&&!motion->marquee));
+        const float raised=hoverEligible?(motion?highlight:(hot?1.f:0.f)):0.f;
+        const float sideGap=list?0.f:std::clamp(static_cast<float>(collection.iconSpacing),0.f,8.f);
+        const float rowGap=std::clamp(static_cast<float>(collection.iconRowSpacing)*(list?.5f:1.f),0.f,8.f);
+        const WidgetRect exclusive{r.x-sideGap,r.y-rowGap,r.width+2*sideGap,r.height+2*rowGap};
+        const auto clipped=Intersect(exclusive,layout.viewport);
+        // If the user explicitly chooses zero spacing, don't paint the
+        // enlarged artwork inside a neighboring item's ordinary rectangle.
+        float artScale=scale;
+        if(raised>.005f&&!list){
+            const float baseIcon=44.f*iconScale;
+            artScale=std::min(scale,std::max(1.f,clipped.width/baseIcon));
+        }
+        const auto icon=IconBounds(r,layout.collapsed,list,artScale,lift,
+            motion&&!floating?&layout.viewport:nullptr,iconScale,collection.showNames);
+        if(!Intersects(r,layout.viewport)&&(!motion||!Intersects(icon,layout.viewport)))return;
+        const auto labelName=named?OrganizerWide(item.name):std::wstring{};
+        const auto align=list?WidgetTextAlign::Left:WidgetTextAlign::Center;
+        float size=list?14.f:11.f;
+        WidgetRect label=list?WidgetRect{r.x+21+24*iconScale,r.y+1,r.width-38-24*iconScale,r.height-2}:
+            WidgetRect{r.x+3,r.y+GridNameTop(iconScale),r.width-6,std::min(GridNameHeight,r.height-GridNameTop(iconScale))};
+        bool hoverClip=false;
+        if(raised>.005f&&clipped.width>=4&&clipped.height>=4){
+            // Font and glass move with the same raised icon. Reduced motion
+            // has scale=1 and lift=0, so it only shows the static glass card.
+            const float zoom=1.f+std::clamp((artScale-1.f)/.16f,0.f,1.f)*.09f;
+            size*=zoom;
+            if(named){
+                if(list){
+                    label.y-=lift;
+                    label.height*=zoom;
+                    label.x+=std::max(0.f,(artScale-1.f)*12.f*iconScale);
+                    label.width=std::max(0.f,r.x+r.width-17.f-label.x);
+                }else{
+                    const float growth=44.f*iconScale*(artScale-1.f);
+                    const float labelWidth=std::min(exclusive.width-4.f,label.width*zoom);
+                    label.x=r.x+(r.width-labelWidth)/2;label.width=std::max(0.f,labelWidth);
+                    label.y=std::max(label.y-lift+growth/2,icon.y+icon.height+4.f);
+                    label.height=std::max(0.f,std::min(GridNameHeight*zoom,exclusive.y+exclusive.height-2.f-label.y));
+                }
             }
-            const auto rgb=chosen?0x99d1ffu:0xcce8ffu;
-            canvas.Rounded(tile,5,rgb,chosen?(hot?.4f:.32f):.18f);
-            Outline(canvas,tile,5,chosen?.62f:.35f,1,rgb);
+            // Do not extend the card into unused reserved wrapped-name
+            // space; fit its body to the icon and the actual visible name.
+            const float labelInk=named&&label.width>0&&label.height>0?
+                std::min(label.height,std::max(size*1.25f,canvas.MeasureWrappedText(labelName,label.width,size,WidgetTextWeight::Normal,align))):0.f;
+            float left=icon.x-2.5f,top=icon.y-2.5f,right=icon.x+icon.width+2.5f,bottom=icon.y+icon.height+2.5f;
+            if(named&&labelInk>0){
+                left=std::min(left,label.x-2.f);right=std::max(right,label.x+label.width+2.f);
+                bottom=std::max(bottom,label.y+(list?label.height:labelInk)+3.f);
+            }
+            if(list){left=std::min(left,r.x+1.f);right=std::max(right,r.x+r.width-1.f);top=std::min(top,r.y-lift+1.f);bottom=std::max(bottom,r.y+r.height-lift-1.f);}
+            const WidgetRect bounds{clipped.x+.7f,clipped.y+.7f,std::max(0.f,clipped.width-1.4f),std::max(0.f,clipped.height-1.4f)};
+            const auto card=Intersect({left,top,right-left,bottom-top},bounds);
+            hoverClip=canvas.PushClip(clipped);
+            if(hoverClip)HoverPlaque(canvas,card,raised);
         }
         if(!canvas.ImageBitmap(image?image(item):nullptr,icon))Fallback(canvas,icon,item.kind);
-        if(layout.collapsed||!showName||!collection.showNames)return;
-        if(list)
-            Name(canvas,OrganizerWide(item.name),{r.x+21+24*iconScale,r.y+1,r.width-38-24*iconScale,r.height-2},
-                14,WidgetTextAlign::Left,true);
-        else Name(canvas,OrganizerWide(item.name),{r.x+3,r.y+GridNameTop(iconScale),r.width-6,
-                std::min(GridNameHeight,r.height-GridNameTop(iconScale))},11,WidgetTextAlign::Center,false);
+        if(chosen&&!floating)SelectionMarker(canvas,icon);
+        if(named)Name(canvas,labelName,label,size,align,list);
+        if(hoverClip)canvas.PopClip();
     };
     if(motion){
         const auto primary=std::find_if(motion->cells.rbegin(),motion->cells.rend(),[](const auto& cell){return cell.floating;});
@@ -409,11 +481,13 @@ void DrawOrganizer(WidgetCanvas& canvas,float width,float height,const organizer
                 canvas.Rounded(r,2,0x8bc8ff,.13f);
                 Outline(canvas,r,2,.8f,1);
             }
-            for(const auto& cell:motion->cells){
+            for(const bool raised:{false,true})for(const auto& cell:motion->cells){
                 if(cell.floating!=floating)continue;
+                const bool raisedCard=!floating&&!motion->external&&motion->count==0&&!motion->marquee&&cell.highlight>.005f;
+                if(raisedCard!=raised)continue;
                 const auto r=cell.bounds;
                 const bool companion=floating&&primary!=motion->cells.rend()&&cell.index!=primary->index;
-                drawCell(cell.index,r,cell.scale,cell.lift,floating,!companion);
+                drawCell(cell.index,r,cell.scale,cell.lift,floating,cell.highlight,!companion);
             }
         }
         if(motion->external&&motion->feedback>0){
@@ -424,7 +498,8 @@ void DrawOrganizer(WidgetCanvas& canvas,float width,float height,const organizer
                 IconBounds(primary->bounds,layout.collapsed,list,primary->scale,primary->lift,nullptr,iconScale,collection.showNames),
                 motion->count,layout.viewport);
         }
-    }else for(const auto& cell:layout.cells){
+    }else for(const bool raised:{false,true})for(const auto& cell:layout.cells){
+        if((hover&&*hover==cell.index)!=raised)continue;
         drawCell(cell.index,cell.bounds,1,0,false);
     }
     canvas.PopClip();

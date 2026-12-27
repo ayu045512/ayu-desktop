@@ -5,6 +5,7 @@
 #include "apps/shell/clock_session.h"
 #include "apps/shell/glass_settings_session.h"
 #include "platform/windows/widget_ui/widget_corner.h"
+#include "vendor/nlohmann/json.hpp"
 #include <fstream>
 #include <iterator>
 #include <map>
@@ -211,6 +212,175 @@ int main() {
         }
     }
     {
+        // The nine-theme surface protocol is global but the user's outline is
+        // separate. Persist, restore and exercise real per-scope native settings,
+        // including the new four component kinds, without opening any widget.
+        namespace scope=lume::platform::windows::glass_scope;
+        namespace outline=lume::platform::windows::selection_outline;
+        using lume::shell::ThemeMaterial;
+        using Json=nlohmann::json;
+        const auto themePath=(root/"theme-settings.json").u8string();
+        int modeCalls=0,outlineCalls=0;
+        const auto read=[](const std::wstring& state){return Json::parse(state);};
+        const auto selectTheme=LR"({"version":1,"scope":"glass-settings","action":"theme","preset":4,"material":"frosted-glass","color":3368601,"saturation":100,"brightness":100,"transparency":40})";
+        const auto gradient=LR"({"version":1,"scope":"glass-settings","action":"outline","mode":1,"colorA":1193046,"colorB":5614165})";
+        const auto solid=LR"({"version":1,"scope":"glass-settings","action":"outline","mode":2,"colorA":11259375,"colorB":5614165})";
+        Json theme,components;
+        {
+            lume::shell::GlassSettingsSession glass(themePath);
+            glass.SetThemeMaterialHandler([&](ThemeMaterial mode){++modeCalls;return mode==ThemeMaterial::Frosted;});
+            glass.SetOutlineHandler([&]{++outlineCalls;});
+            Expect(read(glass.State())["theme"].is_null()&&outline::Get().mode==outline::Mode::Off,"fresh preferences do not apply a theme or outline");
+            Expect(glass.Handle(gradient).has_value()&&outlineCalls==1&&modeCalls==0&&outline::Get().mode==outline::Mode::Gradient,
+                "a separate gradient setting does not invoke material selection");
+            const auto originalOutline=read(glass.State())["outline"];
+            Expect(glass.Handle(selectTheme).has_value()&&modeCalls==1&&outlineCalls==1,"theme picks the material once and does not invoke outline handling");
+            const auto savedTheme=read(glass.State())["theme"];
+            const auto preview1=LR"({"version":1,"scope":"glass-settings","action":"theme","preset":0,"material":"frosted-glass","color":3368601,"saturation":100,"brightness":100,"transparency":40,"parameters":{"frostBlur":31},"final":false})";
+            const auto preview2=LR"({"version":1,"scope":"glass-settings","action":"theme","preset":0,"material":"frosted-glass","color":3368601,"saturation":100,"brightness":100,"transparency":40,"parameters":{"frostBlur":37},"final":false})";
+            const auto final2=LR"({"version":1,"scope":"glass-settings","action":"theme","preset":0,"material":"frosted-glass","color":3368601,"saturation":100,"brightness":100,"transparency":40,"parameters":{"frostBlur":37},"final":true})";
+            Expect(!glass.Handle(preview1).has_value()&&!glass.Handle(preview2).has_value()&&modeCalls==1,"live optical previews never repeat expensive material selection callbacks");
+            Expect(read(glass.State())["components"]["calendar"]["frostBlur"]==37,"latest live preview reaches native component settings");
+            {std::ifstream file(std::filesystem::u8path(themePath),std::ios::binary);Expect(Json::parse(file)["theme"]==savedTheme,"preview does not persist before settlement");}
+            Expect(glass.Handle(final2).has_value()&&modeCalls==1,"final value settles without repeating native material callback");
+            {std::ifstream file(std::filesystem::u8path(themePath),std::ios::binary);Expect(Json::parse(file)["theme"]["parameters"]["frostBlur"]==37,"latest settled theme is durable");}
+            Expect(glass.Handle(selectTheme).has_value()&&modeCalls==1,"explicit preset selection restores preset values after live editing");
+            const auto state=read(glass.State());theme=state["theme"];components=state["components"];
+            Expect(state["saved"]==true&&state["themeApplied"]==true&&state["outline"]==originalOutline&&theme["preset"]==4,
+                "theme updates preserve outline preferences");
+            for(const auto& name:scope::Names){
+                const auto values=components.at(std::string(name.key));
+                Expect(values["acrylicColor"]==3368601&&values["acrylicOpacity"]==60&&values["tintRed"]==51.0&&
+                    lume::platform::windows::AcrylicSettingsFor(name.scope).color==3368601,"every native glass scope adopts the explicit theme palette");
+            }
+            const auto added=scope::ForInstance(scope::Almanac,1);
+            Expect(lume::platform::windows::AcrylicSettingsFor(added).color==3368601,"additional widget instance receives theme");
+            Expect(glass.Handle(solid).has_value()&&outlineCalls==2&&modeCalls==1&&outline::Get().colorA==11259375,
+                "single-colour selection outline does not invoke material selection");
+            const auto after=read(glass.State());
+            Expect(after["theme"]==theme&&after["components"]==components,"outline edits preserve theme and every material value");
+        }
+        {
+            lume::shell::GlassSettingsSession restored(themePath);
+            const auto state=read(restored.State());
+            Expect(state["theme"]==theme&&state["components"]==components&&outline::Get().mode==outline::Mode::Solid&&
+                outline::Get().colorA==11259375,"theme palettes and independent outline survive restart");
+            Expect(modeCalls==1&&outlineCalls==2,"restore does not reapply component modes");
+            restored.Handle(LR"({"version":1,"scope":"glass-settings","action":"outline","mode":3,"colorA":0,"colorB":0})");
+            Expect(outline::Get().mode==outline::Mode::Solid&&read(restored.State())["theme"]==theme,"invalid outline rejected");
+        }
+    }
+    {
+        namespace scope=lume::platform::windows::glass_scope;
+        using lume::shell::ThemeMaterial;
+        using Json=nlohmann::json;
+        const auto variantPath=(root/"independent-material-variant.json").u8string();
+        const auto read=[](const std::wstring& state){return Json::parse(state);};
+        const auto themeCommand=LR"({"version":1,"scope":"glass-settings","action":"theme","preset":2,"material":"blur-glass","color":3368601,"saturation":100,"brightness":100,"transparency":44,"detail":88})";
+        int callbacks=0;
+        {
+            lume::shell::GlassSettingsSession glass(variantPath);
+            glass.Handle(LR"({"version":1,"scope":"glass-settings","action":"set","component":"clock","key":"acrylicColor","value":1056816,"final":true})");
+            glass.Handle(LR"({"version":1,"scope":"glass-settings","action":"set","component":"clock","key":"refThickness","value":32,"final":true})");
+            glass.Handle(LR"({"version":1,"scope":"glass-settings","action":"set","component":"clock","key":"frostBlur","value":42,"final":true})");
+            glass.SetThemeMaterialHandler([&](ThemeMaterial mode){return mode==ThemeMaterial::Blur;});
+            glass.SetVariantHandler([&](std::string_view kind,bool on){++callbacks;return kind=="clock"&&on;});
+            const auto applied=read(*glass.Handle(themeCommand));
+            Expect(applied["themeApplied"]==true&&applied["variants"]["clock"]==true&&applied["components"]["clock"]["blurGlassSoftness"]==88,
+                "global blur theme uses distinct optical variant");
+            Expect(glass.SetBlurGlass("clock",false),"ordinary mode exits global theme for clock only");
+            const auto clock=read(glass.State());
+            Expect(clock["variants"]["clock"]==false&&clock["variants"]["calendar"]==true&&clock["components"]["clock"]["acrylicColor"]==1056816&&
+                clock["components"]["clock"]["refThickness"]==32&&clock["components"]["clock"]["frostBlur"]==42,
+                "switching away restores all prior independent clock material preferences");
+            Expect(glass.Handle(LR"({"version":1,"scope":"glass-settings","action":"variant","component":"clock","blurGlass":true})").has_value()&&callbacks==1&&glass.BlurGlass("clock"),
+                "distinct blur selection invokes native frosted transport exactly once");
+            glass.Handle(LR"({"version":1,"scope":"glass-settings","action":"set","component":"clock","key":"blurGlassSoftness","value":91,"final":true})");
+            const auto updated=read(glass.State());
+            Expect(updated["components"]["clock"]["blurGlassSoftness"]==91&&updated["components"]["clock"]["frostBlur"]==42&&updated["components"]["calendar"]["blurGlassSoftness"]==88,
+                "new variant controls are real, independent and leave old frost unchanged");
+        }
+        {
+            lume::shell::GlassSettingsSession restored(variantPath);
+            const auto state=read(restored.State());
+            Expect(restored.BlurGlass("clock")&&restored.BlurGlass("calendar")&&state["components"]["clock"]["blurGlassSoftness"]==91&&
+                state["components"]["clock"]["frostBlur"]==42&&state["components"]["clock"]["acrylicColor"]==1056816,
+                "local variant and untouched pretheme controls survive restart");
+            for(const auto& name:scope::Names){
+                Expect(restored.SetBlurGlass(name.key,false)&&!restored.BlurGlass(name.key),"every component can independently leave global blur theme");
+                Expect(restored.SetBlurGlass(name.key,true)&&restored.BlurGlass(name.key),"every component has independent diffuse variant");
+            }
+        }
+    }
+    {
+        // Motion uses the actual component/instance resolver, independently
+        // of material and radius, and mirrors every canvas card to its renderer.
+        namespace scope=lume::platform::windows::glass_scope;
+        namespace motion=lume::platform::windows::widget_hover;
+        const auto motionPath=(root/"motion-settings.json").u8string();
+        const auto card2=scope::ForInstance(scope::CanvasGameCover,1);
+        uint32_t shown=card2;
+        {
+            lume::shell::GlassSettingsSession glass(motionPath);
+            int refreshes=0;glass.SetOutlineHandler([&]{++refreshes;});
+            glass.SetResolver([&](uint32_t kind){return kind==scope::CanvasGameCover?shown:kind;});
+            const auto preview=LR"({"version":1,"scope":"glass-settings","action":"hoverEffects","component":"canvasGameCover","key":"whole","value":0,"final":false})";
+            const auto commit=LR"({"version":1,"scope":"glass-settings","action":"hoverEffects","component":"canvasGameCover","key":"whole","value":0,"final":true})";
+            Expect(!glass.Handle(preview)&&refreshes==1&&motion::Get(card2).whole==0,"motion drag immediately updates the exact card and renderer refresh callback");
+            Expect(motion::Get(scope::CanvasGameCover).whole==100&&!std::filesystem::exists(std::filesystem::u8path(motionPath)),"motion preview keeps the first card and file unchanged");
+            Expect(glass.Handle(commit).has_value()&&std::filesystem::exists(std::filesystem::u8path(motionPath)),"motion commit persists even when identical to preview");
+            glass.Handle(LR"({"version":1,"scope":"glass-settings","action":"hoverEffects","component":"canvasGameCover","key":"item","value":35,"final":true})");
+            glass.Handle(LR"({"version":1,"scope":"glass-settings","action":"hoverEffects","component":"canvasGameCover","key":"duration","value":212,"final":true})");
+            glass.Handle(LR"({"version":1,"scope":"glass-settings","action":"hoverEffects","component":"canvasGameCover","key":"duration","value":78,"final":true})");
+            glass.Handle(LR"({"version":1,"scope":"glass-settings","action":"hoverEffects","component":"dock","key":"whole","value":20,"final":true})");
+            Expect(motion::Get(card2)==motion::Settings{0,35,212}&&motion::Get(scope::Dock)==motion::Default(scope::Dock),"invalid duration and unsupported controls are rejected");
+            glass.Handle(LR"({"version":1,"scope":"glass-settings","action":"reset","component":"canvasGameCover","target":"glass"})");
+            Expect(motion::Get(card2)==motion::Settings{0,35,212},"material reset leaves motion unchanged");
+            const auto snapshot=glass.CanvasRendererSnapshot();motion::Clear();
+            Expect(lume::shell::GlassSettingsSession::ApplyCanvasRendererSnapshot(snapshot)&&motion::Get(card2)==motion::Settings{0,35,212},"canvas appearance snapshot mirrors precise motion settings");
+            const auto copy=scope::ForInstance(scope::CanvasGameCover,2);
+            glass.CopyIndependentScope(card2,copy);
+            Expect(motion::Get(copy)==motion::Get(card2),"independent duplicate inherits initial motion");
+            glass.ResetScope(copy);
+            Expect(motion::Get(copy)==motion::Default(copy),"reused slot resets its motion");
+            glass.Flush();
+        }
+        {
+            lume::shell::GlassSettingsSession restored(motionPath);
+            restored.SetResolver([&](uint32_t kind){return kind==scope::CanvasGameCover?shown:kind;});
+            const auto reply=nlohmann::json::parse(restored.State())["hoverEffects"]["canvasGameCover"];
+            Expect(reply["whole"]==0&&reply["item"]==35&&reply["duration"]==212&&motion::Get(card2)==motion::Settings{0,35,212},"restored session reports and applies exact card motion");
+            restored.Handle(LR"({"version":1,"scope":"glass-settings","action":"resetHoverEffects","component":"canvasGameCover"})");
+            Expect(motion::Get(card2)==motion::Default(card2)&&motion::Get(scope::CanvasGameCover)==motion::Default(scope::CanvasGameCover),"motion reset restores selected instance defaults");
+        }
+    }
+    {
+        // Route real live liquid controls through the same host session used
+        // by both the manager's single-component and global-theme panels.
+        namespace scope=lume::platform::windows::glass_scope;
+        using lume::platform::windows::RenderTransparentLiquidPreview;
+        using lume::shell::ThemeMaterial;
+        const auto liquidPath=(root/"liquid-live-optics.json").u8string();
+        const auto draw=[](uint32_t which){return RenderTransparentLiquidPreview(which,140,92,18).pixels;};
+        lume::shell::GlassSettingsSession glass(liquidPath);
+        glass.SetThemeMaterialHandler([](ThemeMaterial mode){return mode==ThemeMaterial::Liquid;});
+        const auto first=LR"({"version":1,"scope":"glass-settings","action":"theme","preset":0,"material":"liquid-glass","color":6605100,"saturation":100,"brightness":100,"transparency":52,"parameters":{"glareFactor":10,"glareRange":40,"darkEdgeWidth":4,"shadowFactor":45},"final":false})";
+        const auto liquidFinal=LR"({"version":1,"scope":"glass-settings","action":"theme","preset":0,"material":"liquid-glass","color":6605100,"saturation":100,"brightness":100,"transparency":52,"parameters":{"glareFactor":110,"glareRange":40,"darkEdgeWidth":4,"shadowFactor":45},"final":true})";
+        Expect(!glass.Handle(first).has_value(),"global liquid drag sends a live preview without reply");
+        const auto clockFirst=draw(scope::Clock),calendarFirst=draw(scope::Calendar);
+        Expect(!clockFirst.empty()&&!calendarFirst.empty()&&glass.Handle(liquidFinal).has_value(),"global liquid final writes real optics");
+        const auto clockSecond=draw(scope::Clock),calendarSecond=draw(scope::Calendar);
+        Expect(clockSecond!=clockFirst&&calendarSecond!=calendarFirst,"global glare change visibly repaints both actual native scope rasters");
+        const auto individual=LR"({"version":1,"scope":"glass-settings","action":"set","component":"clock","key":"glareRange","value":90,"final":false})";
+        const auto settled=LR"({"version":1,"scope":"glass-settings","action":"set","component":"clock","key":"glareRange","value":90,"final":true})";
+        Expect(!glass.Handle(individual).has_value(),"individual control uses native live preview route");
+        const auto clockThird=draw(scope::Clock);
+        Expect(clockThird!=clockSecond&&draw(scope::Calendar)==calendarSecond,"individual liquid range immediately modifies only its own native raster");
+        Expect(glass.Handle(settled).has_value(),"individual final persists");
+        lume::shell::GlassSettingsSession restored(liquidPath);
+        Expect(draw(scope::Clock)==clockThird&&draw(scope::Calendar)==calendarSecond,"native liquid optics restore the same persisted per-scope pixels");
+    }
+    {
         // The calendar: its page handler takes the pickers' owner, and 新建日历
         // arrives as a native action of the calendar's own window.
         using lume::shell::CalendarSession;
@@ -281,7 +451,7 @@ int main() {
         reply = clocks.HandlePage(PageCommand::ClockSimple);
         Expect(reply && clocks.Selected().Snapshot().style == "simple" && clocks->Snapshot().style == "welfare", "a style chosen for the second leaves the first alone");
         // The page's size slider moves in single percents; sizes are kept in tens.
-        reply = clocks.HandlePage(static_cast<PageCommand>(static_cast<int>(PageCommand::ClockScaleFirst) + 137 - 50));
+        reply = clocks.HandlePage(static_cast<PageCommand>(static_cast<int>(PageCommand::ClockScaleFirst) + 137 - lume::clock::kMinScalePercent));
         Expect(reply && clocks.Selected().Snapshot().Active().scale == 140 && clocks->Snapshot().Active().scale == 100, "and so does its size");
         Expect(saved.size() == 2 && saved[clockPath].style == "welfare", "each time widget saved its own settings");
         reply = clocks.HandlePage(PageCommand::ClockDisable, clocks.Handle());

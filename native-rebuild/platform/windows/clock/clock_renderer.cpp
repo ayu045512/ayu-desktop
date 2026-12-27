@@ -1,5 +1,6 @@
 #include "platform/windows/clock/clock_renderer.h"
 #include "platform/windows/widget_ui/widget_corner.h"
+#include "platform/windows/material/selection_outline_d2d.h"
 #include <d2d1.h>
 #include <dwrite_1.h>
 #include <wincodec.h>
@@ -294,7 +295,7 @@ bool ClockRenderer::Initialize() {
 }
 
 bool ClockRenderer::Render(clock::Style style, const clock::Appearance& appearance,
-                           const SYSTEMTIME& time, unsigned dpi, ClockBitmap& bitmap, bool interactive) {
+                           const SYSTEMTIME& time, unsigned dpi, ClockBitmap& bitmap, bool interactive, bool selectionHot, float presentation) {
     if (!clock::ValidAppearance(appearance) || clock::Index(style)>=clock::kStyleCount || dpi<48 || dpi>768 ||
         time.wMonth<1 || time.wMonth>12 || time.wDayOfWeek>6 || time.wHour>23 || time.wMinute>59 || time.wSecond>59 || !Initialize()) return false;
     const float scale=static_cast<float>(appearance.scale)/100.0f;
@@ -435,9 +436,12 @@ bool ClockRenderer::Render(clock::Style style, const clock::Appearance& appearan
     target->SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
     target->BeginDraw();
     target->Clear(D2D1::ColorF(0,0,0,0));
+    presentation=std::isfinite(presentation)?std::clamp(presentation,.975f,1.f):1.f;
+    const auto visual=D2D1::Matrix3x2F::Scale(presentation,presentation,D2D1::Point2F(fullWidth*.5f,fullHeight*.5f));
+    target->SetTransform(visual);
     if (card) {
         const float side=std::min(fullWidth,fullHeight);
-        target->SetTransform(D2D1::Matrix3x2F::Translation((fullWidth-side)/2,(fullHeight-side)/2));
+        target->SetTransform(D2D1::Matrix3x2F::Translation((fullWidth-side)/2,(fullHeight-side)/2)*visual);
         // Keep the artwork inside the same square design at every panel aspect
         // ratio. Localized text can otherwise overflow into a widened panel
         // (but be clipped by the bitmap boundary on a square panel).
@@ -449,6 +453,12 @@ bool ClockRenderer::Render(clock::Style style, const clock::Appearance& appearan
         Com<ID2D1SolidColorBrush> brush;
         if (FAILED(target->CreateSolidColorBrush(prepared->tint,brush.put()))) { success=false; break; }
         target->DrawTextLayout(D2D1::Point2F(drawX,prepared->y+drawY),prepared->layout.get(),brush.get(),D2D1_DRAW_TEXT_OPTIONS_NONE);
+    }
+    // Only a real material body can receive a selection border. Bare clock
+    // typography/card artwork retains the original transparent hit surface.
+    if(panel&&selectionHot&&selection_outline::Get().mode!=selection_outline::Mode::Off&&fullWidth>4&&fullHeight>4){
+        target->SetTransform(visual);
+        selection_outline::DrawD2D(target.get(),D2D1::RectF(1,1,fullWidth-1,fullHeight-1),std::max(0.f,bitmap.cornerRadius-1));
     }
     if (FAILED(target->EndDraw()) || !success) return false;
     bitmap.pixels.resize(static_cast<std::size_t>(bitmap.width)*bitmap.height);
@@ -465,3 +475,5 @@ bool ClockRenderer::Render(clock::Style style, const clock::Appearance& appearan
     return true;
 }
 } // namespace lume::platform::windows
+
+

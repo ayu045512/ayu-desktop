@@ -2,6 +2,7 @@
 #include <windows.h>
 #include <cstdint>
 #include <vector>
+#include <atomic>
 namespace lume::platform::windows::widget_snap {
 // Cross-widget edge highlighting only. No calendar/clock model dependency.
 inline constexpr UINT Message=WM_APP+0x6a4;
@@ -10,17 +11,30 @@ inline constexpr wchar_t Capability[]=L"LumeWidgetSnapProtocol";
 inline constexpr wchar_t ActiveEdges[]=L"LumeWidgetSnapEdges";
 inline constexpr unsigned Left=1,Right=2,Top=4,Bottom=8,Linger=16;
 inline bool Compatible(HWND window) {return GetPropW(window,Capability)!=nullptr;}
+inline std::atomic<DWORD> peerPid{0};
+inline void SetPeerProcess(DWORD pid){peerPid.store(pid);}
+inline bool OwnOrPeer(HWND window){DWORD pid=0;GetWindowThreadProcessId(window,&pid);return pid&&(pid==GetCurrentProcessId()||pid==peerPid.load());}
+inline void Enumerate(WNDENUMPROC callback,LPARAM data){
+    // Old widgets are roots; new widgets are direct children of the verified
+    // Explorer host. Only the callback's authenticated process filter admits them.
+    struct Walk{WNDENUMPROC callback;LPARAM data;};Walk walk{callback,data};
+    EnumWindows([](HWND root,LPARAM raw)->BOOL{auto& w=*reinterpret_cast<Walk*>(raw);
+        if(!w.callback(root,w.data))return FALSE;
+        for(HWND child=GetWindow(root,GW_CHILD);child;child=GetWindow(child,GW_HWNDNEXT))
+            if(!w.callback(child,w.data))return FALSE;
+        return TRUE;},reinterpret_cast<LPARAM>(&walk));
+}
 inline void BeginInteraction(HWND owner) {
     // Guide ownership belongs to one current drag/resize. Cancel the previous
     // relationship before the new source publishes any edges, including when
     // it was the previous target during the 260ms linger.
     std::vector<HWND> windows;
-    EnumWindows([](HWND window,LPARAM data)->BOOL {
-        DWORD process=0;GetWindowThreadProcessId(window,&process);
-        if(process==GetCurrentProcessId()&&Compatible(window))
+    const auto collect=[](HWND window,LPARAM data)->BOOL {
+        if(OwnOrPeer(window)&&Compatible(window))
             reinterpret_cast<std::vector<HWND>*>(data)->push_back(window);
         return TRUE;
-    },reinterpret_cast<LPARAM>(&windows));
+    };
+    Enumerate(collect,reinterpret_cast<LPARAM>(&windows));
     for(const auto window:windows) {
         if(GetWindowThreadProcessId(window,nullptr)==GetCurrentThreadId()) {
             // Old posted edges on this UI thread must not resurrect the
@@ -36,7 +50,7 @@ inline void BeginInteraction(HWND owner) {
     }
 }
 inline void Notify(HWND target,HWND source,unsigned edges,bool linger=false) {
-    if(target&&IsWindow(target)&&Compatible(target))PostMessageW(target,Message,edges|(linger?Linger:0),reinterpret_cast<LPARAM>(source));
+    if(target&&IsWindow(target)&&OwnOrPeer(target)&&Compatible(target))PostMessageW(target,Message,edges|(linger?Linger:0),reinterpret_cast<LPARAM>(source));
 }
 inline void SetEdges(HWND window,unsigned edges) {
     if(edges)SetPropW(window,ActiveEdges,reinterpret_cast<HANDLE>(static_cast<UINT_PTR>(edges)));

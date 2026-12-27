@@ -56,6 +56,17 @@ if(WIN32 AND MSVC AND LUME_NOTIFICATION_IDENTITY)
   endforeach()
 endif()
 
+# Native desktop child rendering is isolated from the main shell's DPI and
+# lifecycle. The executable is not launched by the default shell until the
+# host/controller integration has passed verification.
+add_executable(AyuCanvasRenderer WIN32 apps/shell/canvas_renderer_main.cpp apps/shell/legacy_visual_renderer.cpp
+  apps/shell/glass_settings_session.cpp platform/windows/lume_app.rc
+  platform/windows/ayu_canvas_renderer.manifest)
+target_include_directories(AyuCanvasRenderer PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+target_compile_definitions(AyuCanvasRenderer PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX _WIN32_WINNT=0x0A00 WINVER=0x0A00)
+target_link_libraries(AyuCanvasRenderer PRIVATE lume-canvas-widgets lume-core lume-platform-windows shell32 ole32 shcore)
+lume_enable_native_warnings(AyuCanvasRenderer)
+add_dependencies(LumeShell AyuCanvasRenderer)
 add_executable(LumeMusicHost WIN32 apps/music-host/main.cpp platform/windows/lume_app.rc)
 
 add_executable(LumeSetupShutdown WIN32 apps/setup-shutdown/main.cpp platform/windows/lume_app.rc)

@@ -26,11 +26,12 @@ inline constexpr uint32_t Countdown=14;     // The countdown to a day.
 inline constexpr uint32_t Moments=15;       // 时光: photos and videos.
 // A widget added with 新建 has a scope of its own, derived from its kind's:
 // slot 0 is the kind's first widget and keeps the number above.
+inline constexpr uint32_t CanvasRing=17,CanvasSystem=18,CanvasSteam=19,CanvasContainer=20,CanvasGameCover=21;
 inline constexpr uint32_t InstanceBase=32,InstancesPerKind=16;
 // The to-do widget predates the shared instance container and has 32 slots.
 // Preserve every existing scope number in the lower range.
 inline constexpr uint32_t TodayTodoExtraBase=288;
-constexpr uint32_t LimitOf(uint32_t kind) { return kind==TodayTodo?32u:InstancesPerKind; }
+constexpr uint32_t LimitOf(uint32_t kind) { return kind==TodayTodo?32u:kind>=CanvasRing&&kind<=CanvasContainer?1u:InstancesPerKind; }
 constexpr uint32_t ForInstance(uint32_t kind,uint32_t slot) {
     if(slot==0||slot>=LimitOf(kind))return kind;
     if(kind==TodayTodo&&slot>=InstancesPerKind)return TodayTodoExtraBase+slot-InstancesPerKind;
@@ -52,6 +53,7 @@ inline constexpr Name Names[]={
     {Organizer,"organizer"},{Radial,"radial"},{Music,"music"},{Weather,"weather"},
     {Almanac,"almanac"},{Performance,"performance"},{TodayTodo,"todayTodo"},{Clock,"clock"},
     {Pomodoro,"pomodoro"},{Countdown,"countdown"},{Moments,"moments"},
+    {CanvasRing,"canvasRing"},{CanvasSystem,"canvasSystem"},{CanvasSteam,"canvasSteam"},{CanvasContainer,"canvasContainer"},{CanvasGameCover,"canvasGameCover"},
 };
 constexpr uint32_t FromKey(std::string_view key) {
     for(const auto& name:Names)if(name.key==key)return name.scope;

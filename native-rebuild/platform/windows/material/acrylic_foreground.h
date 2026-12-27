@@ -9,10 +9,11 @@ namespace lume::platform::windows {
 // use the same premultiplied format as WidgetCanvas.
 inline void BlendAcrylicBehind(WidgetCanvas& canvas, WidgetBitmap& background,
     std::vector<std::uint32_t>& foreground, unsigned width, unsigned height, unsigned dpi,
-    HWND window, std::uint32_t scope, float radius, const POINT* screenOrigin = nullptr) {
+    HWND window, std::uint32_t scope, float radius, const POINT* screenOrigin = nullptr, float presentation = 1.f) {
     const auto dip = 96.f / static_cast<float>(dpi);
     const WidgetRect bounds{0, 0, width * dip, height * dip};
     if (!canvas.Begin(bounds.width, bounds.height, dpi)) return;
+    canvas.Presentation(presentation,bounds.width*.5f,bounds.height*.5f);
     PaintAcrylic(canvas, window, scope, bounds, radius, screenOrigin, 0, dpi);
     if (!canvas.Finish(background) || background.width != width || background.height != height ||
         background.pixels.size() != foreground.size()) return;
@@ -29,3 +30,4 @@ inline void BlendAcrylicBehind(WidgetCanvas& canvas, WidgetBitmap& background,
 }
 
 }
+

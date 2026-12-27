@@ -1,7 +1,9 @@
 #include "StdAfx.h"
 #include "platform/windows/widget_ui/window_layer_policy.h"
+#include "platform/windows/widget_ui/desktop_level.h"
 #include "platform/windows/lume_window_ids.h"
 #include "LumeWidgetMenu.h"
+#include "platform/windows/widget_ui/widget_layer_order.h"
 #include "core/dock/dock_model.h"
 #include "platform/windows/widget_ui/direct_write_text.h"
 #include "platform/windows/widget_ui/icon_art.h"
@@ -30,6 +32,14 @@ constexpr UINT kParentHoverTimer = 3;
 constexpr UINT kSubmenuCloseDelayMs = 3000;
 constexpr int kSubmenuOverlap = 10;
 constexpr int kSubmenuKeepAlivePadding = 48;
+constexpr UINT_PTR kMountedGuardTimer=0x7b15;
+struct MountedMenuContext {
+    HWND logical=nullptr,anchor=nullptr;
+    std::function<bool()> verify;
+    std::function<bool(HWND)> place;
+};
+thread_local MountedMenuContext* mountedMenuContext=nullptr;
+bool OwnWindow(HWND w){DWORD pid=0;GetWindowThreadProcessId(w,&pid);return w&&IsWindow(w)&&pid==GetCurrentProcessId();}
 
 enum class MenuKind
 {
@@ -46,7 +56,8 @@ enum class MenuKind
 	WeatherCity,
 	WeatherDistrict,
 	PerformanceStyle,
-	PanelStyle
+	PanelStyle,
+	LayerOrder
 };
 
 enum class MenuIcon
@@ -250,8 +261,10 @@ std::string WeatherMenuSelectedId(const std::string& city)
 }
 
 struct OrganizerMenuOptions {
-	bool collapsed = false;
-	bool list = false;
+    bool collapsed = false;
+    bool list = false;
+    // Only the Organizer host's own menu, not an icon or other tab menu.
+    bool componentLayer = false;
 };
 
 struct MaterialMenu {
@@ -292,6 +305,7 @@ struct MenuState
 	UINT result = 0;
 	bool done = false;
 	bool keepOwnerFocus = false;
+    bool desktopPassiveMenu = false; bool mountedMenu=false,buttonWasDown=false;
 	bool compact = false;
 	int x = 0;
 	int y = 0;
@@ -477,7 +491,7 @@ bool IsActionSubmenu(MenuKind kind)
 {
 	return kind == MenuKind::PanelStyle || kind == MenuKind::PerformanceStyle || kind == MenuKind::WeatherStyle ||
 		kind == MenuKind::WeatherProvince || kind == MenuKind::WeatherCity || kind == MenuKind::WeatherDistrict ||
-		kind == MenuKind::SpectrumStyle || kind == MenuKind::Material || kind == MenuKind::CalendarTheme ||
+		kind == MenuKind::LayerOrder || kind == MenuKind::SpectrumStyle || kind == MenuKind::Material || kind == MenuKind::CalendarTheme ||
 		kind == MenuKind::OrganizerDisplay || kind == MenuKind::TimeStyle;
 }
 
@@ -612,10 +626,9 @@ void DrawMenu(MenuState* state, HDC hdc)
 		return Gdiplus::Color(alpha, static_cast<BYTE>((rgb >> 16) & 255),
 			static_cast<BYTE>((rgb >> 8) & 255), static_cast<BYTE>(rgb & 255));
 	};
-	Gdiplus::SolidBrush background(color(theme.panel));
-	graphics.FillRectangle(&background, Gdiplus::RectF(0.0f, 0.0f,
-		static_cast<Gdiplus::REAL>(client.right / state->scale),
-		static_cast<Gdiplus::REAL>(client.bottom / state->scale)));
+	// Every menu frame is opaque. Clear the full physical buffer rather than
+	// rasterizing an antialiased rectangle through the logical DPI transform.
+	graphics.Clear(color(theme.panel));
 
 	lume::platform::windows::direct_write::Style textStyle;
 	textStyle.size = state->compact ? 13.0f : 14.0f;
@@ -650,7 +663,9 @@ void DrawMenu(MenuState* state, HDC hdc)
 		const float iconX = rect.X + 12.0f;
 		const float iconY = rect.Y + (rect.Height - 18.0f) / 2.0f;
 		const auto ink = theme.foreground;
-		DrawIcon(graphics, item.icon, iconX, iconY, item.enabled, ink);
+		// Compact action menus intentionally have no icon column; a desktop
+		// layer icon otherwise overlaps the first glyph at the same origin.
+		if (!state->compact) DrawIcon(graphics, item.icon, iconX, iconY, item.enabled, ink);
 		const float textInset = state->compact ? 12.0f : 42.0f;
 		Gdiplus::RectF textRect(rect.X + textInset, rect.Y,
 			rect.Width - textInset - (state->compact ? 12.0f : 26.0f), rect.Height);
@@ -674,6 +689,7 @@ void DrawMenu(MenuState* state, HDC hdc)
 		}
 	}
 
+	graphics.Flush(Gdiplus::FlushIntentionSync);
 	Gdiplus::Graphics target(hdc);
 	target.SetPageUnit(Gdiplus::UnitPixel);
 	target.SetInterpolationMode(Gdiplus::InterpolationModeNearestNeighbor);
@@ -711,8 +727,10 @@ void OpenSubmenu(MenuState* state, int index)
 		state->result = command;
 		state->done = true;
 	}
-	SetCapture(state->window);
-	SetForegroundWindow(state->window);
+    if(!state->done){
+        SetCapture(state->window);
+        if(!state->keepOwnerFocus)SetForegroundWindow(state->window);
+    }
 }
 
 LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM wParam, LPARAM lParam)
@@ -734,7 +752,7 @@ LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM wParam, LPARAM lPa
 		if (state->keepOwnerFocus) return MA_NOACTIVATE;
 		break;
 	case WM_CAPTURECHANGED:
-		if (state->keepOwnerFocus && reinterpret_cast<HWND>(lParam) != window) state->done = true;
+		if (state->keepOwnerFocus && !state->childOpen && reinterpret_cast<HWND>(lParam) != window) state->done = true;
 		break;
 	case WM_ACTIVATEAPP:
 		if (!wParam) state->done = true;
@@ -813,8 +831,17 @@ LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM wParam, LPARAM lPa
 		state->hover = -1;
 		InvalidateRect(window, nullptr, FALSE);
 		return 0;
-	case WM_TIMER:
-		if (wParam == kParentHoverTimer)
+    case WM_TIMER:
+        if(wParam==kMountedGuardTimer&&state->mountedMenu){
+            if(!mountedMenuContext||!mountedMenuContext->verify()||!OwnWindow(state->window)){state->done=true;return 0;}
+            // While a test popup is open, dismiss on a real outside pointer
+            // press without stealing Explorer focus or observing other keys.
+            const bool down=(GetAsyncKeyState(VK_LBUTTON)&0x8000)||(GetAsyncKeyState(VK_RBUTTON)&0x8000);
+            POINT pt{};RECT r{};bool inside=GetCursorPos(&pt)&&GetWindowRect(window,&r)&&PtInRect(&r,pt);
+            if(down&&!state->buttonWasDown&&!inside&&!state->childOpen)state->done=true;
+            state->buttonWasDown=down;return 0;
+        }
+        if (wParam == kParentHoverTimer)
 		{
 			KillTimer(window, kParentHoverTimer);
 			state->parentHoverArmed = false;
@@ -978,7 +1005,23 @@ UINT ShowPopup(HWND owner, POINT position, MenuKind kind,
 	state.owner = owner;
 	wchar_t ownerClass[32]{};
 	GetClassNameW(owner, ownerClass, 32);
-	state.keepOwnerFocus = lstrcmpiW(ownerClass, L"EDIT") == 0;
+    if(mountedMenuContext&&scope==LumeWidgetMenu::Scope::Desktop){
+        if(!mountedMenuContext->verify()||!OwnWindow(owner)||!OwnWindow(mountedMenuContext->anchor))return 0;
+        state.mountedMenu=true;state.desktopPassiveMenu=true;
+    }else if(scope==LumeWidgetMenu::Scope::Desktop){
+        if(lstrcmpiW(ownerClass,lume::window_ids::WidgetMenuClass)==0){
+            const auto* parent=reinterpret_cast<MenuState*>(GetWindowLongPtr(owner,GWLP_USERDATA));
+            state.desktopPassiveMenu=parent&&parent->desktopPassiveMenu;
+        }else{
+            // When our desktop widget already owns the foreground on this
+            // thread, retain its existing keyboard focus and capture. If
+            // Explorer/another process owns focus, use the normal activation
+            // route so Escape, keyboard navigation and outside clicks work.
+            state.desktopPassiveMenu=lume::platform::windows::desktop_level::KeepVerifiedDesktopMenuFocus(
+                owner,lume::platform::windows::desktop_level::menuForegroundReader());
+        }
+    }
+	state.keepOwnerFocus = lstrcmpiW(ownerClass, L"EDIT") == 0 || state.desktopPassiveMenu;
 	state.kind = kind;
 	state.scope = scope;
 	state.x = x;
@@ -1016,6 +1059,22 @@ UINT ShowPopup(HWND owner, POINT position, MenuKind kind,
 	}
 	else AddMaterialItems(&state);
 
+    if (kind==MenuKind::Root && scope==LumeWidgetMenu::Scope::Desktop) {
+        namespace layers=lume::platform::windows::widget_layers;
+        const bool organizerKind=lume::platform::windows::glass_scope::KindOf(layers::Scope(owner))==
+            lume::platform::windows::glass_scope::Organizer;
+        if((!organizerKind||organizer.componentLayer)&&layers::menuAllowed&&layers::menuAllowed(owner)){
+            MenuItem entry{L"\u8c03\u6574\u5c42\u7ea7",0,MenuKind::LayerOrder,MenuIcon::Position};
+            entry.children={
+                {L"\u4e0a\u79fb\u4e00\u5c42",layers::Up},
+                {L"\u4e0b\u79fb\u4e00\u5c42",layers::Down},
+                {L"\u7f6e\u4e8e\u7ec4\u4ef6\u6700\u4e0a\u5c42",layers::Top},
+                {L"\u7f6e\u4e8e\u7ec4\u4ef6\u6700\u4e0b\u5c42",layers::Bottom}};
+            const auto close=std::find_if(state.items.begin(),state.items.end(),[](const MenuItem& item){return item.command==1;});
+            state.items.insert(close,std::move(entry));
+        }
+    }
+
 	HDC dpiContext = GetDC(owner);
 	const UINT windowDpi = GetMenuWindowDpi(owner);
 	const UINT dpi = windowDpi ? windowDpi :
@@ -1051,7 +1110,7 @@ UINT ShowPopup(HWND owner, POINT position, MenuKind kind,
 	position.y = max(position.y, monitorInfo.rcWork.top);
 
 	state.window = CreateWindowEx(
-		WS_EX_TOOLWINDOW | WS_EX_TOPMOST | (state.keepOwnerFocus ? WS_EX_NOACTIVATE : 0),
+		WS_EX_TOOLWINDOW | (state.desktopPassiveMenu?0:WS_EX_TOPMOST) | (state.keepOwnerFocus ? WS_EX_NOACTIVATE : 0),
 		kWindowClass,
 		L"",
 		WS_POPUP,
@@ -1059,13 +1118,13 @@ UINT ShowPopup(HWND owner, POINT position, MenuKind kind,
 		position.y,
 		state.width,
 		state.height,
-		owner,
-		nullptr,
-		GetModuleHandle(nullptr),
-		&state);
+        state.mountedMenu&&owner==mountedMenuContext->logical?mountedMenuContext->anchor:owner,
+        nullptr,
+        GetModuleHandle(nullptr),
+        &state);
 	if (!state.window) return 0;
     using lume::platform::windows::window_layer::Kind;
-    lume::platform::windows::window_layer::Register(state.window,
+    if(!state.mountedMenu)lume::platform::windows::window_layer::Register(state.window,
         scope == LumeWidgetMenu::Scope::Application ? Kind::ExplicitTool : Kind::Popup, owner);
 
 	const DWM_WINDOW_CORNER_PREFERENCE corner = DWMWCP_ROUND;
@@ -1076,8 +1135,37 @@ UINT ShowPopup(HWND owner, POINT position, MenuKind kind,
 		&backdrop, sizeof(backdrop));
 	SetWindowRgn(state.window, CreateRoundRectRgn(0, 0,
 		state.width + 1, state.height + 1, Scale(&state, 10), Scale(&state, 10)), TRUE);
-	ShowWindow(state.window, state.keepOwnerFocus ? SW_SHOWNOACTIVATE : SW_SHOWNORMAL);
-	if (!state.keepOwnerFocus) SetForegroundWindow(state.window);
+    if(!state.mountedMenu&&scope!=LumeWidgetMenu::Scope::Application)lume::platform::windows::desktop_level::HoldDesktopMenuInteraction(owner);
+    bool placedPassive=false;
+    if(lume::platform::windows::desktop_level::menuForegroundReader!=&GetForegroundWindow){
+        auto& trace=lume::platform::windows::desktop_level::desktopPopupPlacementTrace;
+        trace={};trace.selected=state.desktopPassiveMenu;
+        trace.registered=lume::platform::windows::window_layer::Registered(state.window);
+    }
+    if(state.mountedMenu){
+        if(!mountedMenuContext->verify()||!mountedMenuContext->place(state.window)||!IsWindowVisible(state.window)||
+            (GetWindowLongPtrW(state.window,GWL_EXSTYLE)&WS_EX_TOPMOST)){
+            DestroyWindow(state.window);return 0;
+        }
+        placedPassive=true;
+        SetPropW(state.window,L"AyuDesktopMountedMenuOwner",mountedMenuContext->logical);
+        state.buttonWasDown=(GetAsyncKeyState(VK_LBUTTON)&0x8000)||(GetAsyncKeyState(VK_RBUTTON)&0x8000);
+        if(!SetTimer(state.window,kMountedGuardTimer,50,nullptr)){DestroyWindow(state.window);return 0;}
+    }else if(state.desktopPassiveMenu){
+        // A no-activate show alone can return success while the menu remains
+        // behind WorkerW. Explicitly verify visible normal-band placement.
+        placedPassive=lume::platform::windows::desktop_level::ShowVerifiedDesktopPopup(
+            state.window,owner,lume::platform::windows::desktop_level::menuForegroundReader);
+        if(!placedPassive){
+            ShowWindow(state.window,SW_HIDE);
+            state.desktopPassiveMenu=false;state.keepOwnerFocus=false;
+            SetWindowLongPtrW(state.window,GWL_EXSTYLE,GetWindowLongPtrW(state.window,GWL_EXSTYLE)&~WS_EX_NOACTIVATE);
+        }
+    }
+    if(!placedPassive){
+        ShowWindow(state.window, state.keepOwnerFocus ? SW_SHOWNOACTIVATE : SW_SHOWNORMAL);
+        if (!state.keepOwnerFocus) SetForegroundWindow(state.window);
+    }
 	SetCapture(state.window);
 
 	MSG message{};
@@ -1096,9 +1184,16 @@ UINT ShowPopup(HWND owner, POINT position, MenuKind kind,
 	}
 	if (GetCapture() == state.window)
 		ReleaseCapture();
+    if(!state.mountedMenu&&scope!=LumeWidgetMenu::Scope::Application)lume::platform::windows::desktop_level::HoldDesktopMenuInteraction(owner);
 	DestroyWindow(state.window);
     if(quit)PostQuitMessage(static_cast<int>(message.wParam));
-	return state.result;
+    namespace layers=lume::platform::windows::widget_layers;
+    if(kind==MenuKind::Root&&scope==LumeWidgetMenu::Scope::Desktop&&layers::Command(state.result)){
+        if(layers::menuAllowed&&layers::menuApply&&layers::menuAllowed(owner))
+            layers::menuApply(owner,state.result);
+        return 0;
+    }
+    return state.result;
 }
 }
 
@@ -1252,7 +1347,7 @@ UINT LumeWidgetMenu::ShowOrganizer(HWND owner,POINT position,bool collapsed,bool
             OrganizerDeleteGroup,MenuKind::Root,MenuIcon::Close,false,false,canDeleteGroup});
     }
     items.push_back({L"\u65b0\u5efa\u5927\u5206\u7ec4",OrganizerCreateBigGroup,MenuKind::Root,MenuIcon::Create});
-    return ShowPopup(owner,position,MenuKind::Root,0,0,100,false,&items,MaterialMenu::Widget(frosted,none,OrganizerMaterialNone).WithAcrylic(acrylicAvailable, acrylic),0,0,false,Scope::Desktop,{collapsed,list});
+    return ShowPopup(owner,position,MenuKind::Root,0,0,100,false,&items,MaterialMenu::Widget(frosted,none,OrganizerMaterialNone).WithAcrylic(acrylicAvailable, acrylic),0,0,false,Scope::Desktop,{collapsed,list,!groupOnly});
 }
 
 UINT LumeWidgetMenu::ShowOrganizerSystemItem(HWND owner, POINT position)
@@ -1272,6 +1367,25 @@ UINT LumeWidgetMenu::ShowItems(HWND owner, POINT position, const std::vector<Act
         items.push_back({action.label, action.command, MenuKind::Root, MenuIcon::None,
             action.label.empty() && !action.command, false, action.enabled});
     return ShowPopup(owner, position, MenuKind::Root, 0, 0, 100, false, &items, {}, 0, 0, compact, scope);
+}
+
+UINT LumeWidgetMenu::ShowCanvasStyle(HWND owner, POINT position, bool locked,
+    const std::vector<std::wstring>& styles, int selected, UINT firstCommand)
+{
+    std::vector<MenuItem> choices;
+    for (std::size_t i = 0; i < styles.size(); ++i)
+        choices.push_back({styles[i], firstCommand + static_cast<UINT>(i),
+            MenuKind::Root, MenuIcon::None, false, selected == static_cast<int>(i)});
+    std::vector<MenuItem> items;
+    if (!choices.empty()) {
+        items.push_back({L"\u663e\u793a\u6837\u5f0f", 0, MenuKind::PanelStyle, MenuIcon::Color,
+            false, false, true, std::move(choices)});
+        items.push_back({L"", 0, MenuKind::Root, MenuIcon::None, true});
+    }
+    items.push_back({L"\u6253\u5f00\u8bbe\u7f6e", 11, MenuKind::Root, MenuIcon::Settings});
+    items.push_back({L"\u9501\u5b9a\u4f4d\u7f6e", 12, MenuKind::Root, MenuIcon::Lock, false, locked});
+    items.push_back({L"\u5173\u95ed\u7ec4\u4ef6", 1, MenuKind::Root, MenuIcon::Close});
+    return ShowPopup(owner, position, MenuKind::Root, 0, 0, 100, false, &items);
 }
 
 UINT LumeWidgetMenu::ShowNotes(HWND owner, POINT position, bool frosted, bool locked, bool acrylic)
@@ -1408,4 +1522,18 @@ UINT LumeWidgetMenu::ShowTodayTodo(HWND owner,POINT position,bool item,bool writ
     items.push_back({L"锁定位置",12,MenuKind::Root,MenuIcon::Lock,false,locked});
     items.push_back({L"关闭组件",1,MenuKind::Root,MenuIcon::Close});
     return ShowPopup(owner,position,MenuKind::Root,0,0,100,false,&items,MaterialMenu::Calendar(frosted,solid,none).WithAcrylic(acrylicAvailable, acrylic));
+}
+
+UINT LumeWidgetMenu::RunMountedMenu(HWND logicalOwner,HWND anchor,
+ const std::function<bool()>& verify,const std::function<bool(HWND)>& place,const std::function<UINT()>& show){
+    if(mountedMenuContext||!OwnWindow(logicalOwner)||!OwnWindow(anchor)||!verify||!place||!show||!verify()||
+       GetAncestor(anchor,GA_ROOT)!=anchor||GetParent(anchor))return 0;
+    MountedMenuContext context{logicalOwner,anchor,verify,place};
+    mountedMenuContext=&context;
+    struct Clear{~Clear(){mountedMenuContext=nullptr;}} clear;
+    return show();
+}
+UINT LumeWidgetMenu::ShowMountedActions(HWND logicalOwner,POINT point,HWND anchor,
+ const std::function<bool()>& verify,const std::function<bool(HWND)>& place,bool locked){
+    return RunMountedMenu(logicalOwner,anchor,verify,place,[&]{return ShowActions(logicalOwner,point,false,false,false,false,false,false,locked);});
 }

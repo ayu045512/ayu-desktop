@@ -1,6 +1,7 @@
 #include "platform/windows/calendar/calendar_renderer.h"
 #include "platform/windows/widget_ui/ui_font.h"
 #include "platform/windows/widget_ui/widget_corner.h"
+#include "platform/windows/material/selection_outline_d2d.h"
 #include "platform/windows/calendar/calendar_css_shadow.h"
 #include "core/calendar/lunar_calendar.h"
 #include <windows.h>
@@ -77,6 +78,13 @@ public:
         if(!ready) return;
         brush->SetColor(c); auto rect=D2D1::RoundedRect(Rect(r),radius,radius);
         if(stroke) target->DrawRoundedRectangle(rect,brush.get(),stroke); else target->FillRoundedRectangle(rect,brush.get());
+    }
+    void Presentation(float scale,float w,float h) {
+        if(ready)target->SetTransform(D2D1::Matrix3x2F::Scale(scale,scale,D2D1::Point2F(w*.5f,h*.5f)));
+    }
+    void SelectionOutline(CalendarRect body,float corner) {
+        if(!ready||body.width<=4||body.height<=4)return;
+        selection_outline::DrawD2D(target.get(),D2D1::RectF(body.x+1,body.y+1,body.Right()-1,body.Bottom()-1),std::max(0.f,corner-1));
     }
     void Ellipse(CalendarRect r,D2D1_COLOR_F c,float stroke=0) {
         if(!ready)return;brush->SetColor(c);
@@ -753,7 +761,16 @@ bool CalendarRenderer::Render(const calendar::Preferences& prefs,const calendar:
     const auto panelCorner=[&](float natural){return std::clamp(widget_corner::Resolve(view.glassScope,natural),0.f,std::min(w,h)/2);};
     auto l=CalculateCalendarLayout(prefs.theme,w,h,0,view.agendaOpen,prefs.boardView,rows); const auto date=model.BrowseAnchor();
     l.cornerRadius=panelCorner(l.cornerRadius);
+    const float presentation=std::isfinite(view.presentation)?std::clamp(view.presentation,.975f,1.f):1.f;
+    // Original rounded body keeps the same hit alpha even when pixels shrink.
+    if(presentation<1.f)c.Rounded({0,0,w,h},l.cornerRadius,D2D1::ColorF(0,0,0,1.f/255));
+    c.Presentation(presentation,w,h);
     const auto finish=[&]{
+        // This is only the existing calendar panel, not its independent popup
+        // or the entire screen. Preserve no-material mode exactly.
+        if(view.selectionHot&&prefs.MaterialChoice()!=calendar::Material::None)
+            c.SelectionOutline({0,0,w,h},l.cornerRadius);
+        c.Presentation(1.f,w,h);
         if(view.alignedEdges) {
             const auto tint=Color(prefs.HighlightColor(),.9f);const float inset=l.cornerRadius;
             if(view.alignedEdges&CalendarEdgeLeft)c.Line(1,inset,1,h-inset,tint,2);
@@ -772,7 +789,7 @@ bool CalendarRenderer::Render(const calendar::Preferences& prefs,const calendar:
         return c.Finish(bitmap);
     };
     if(calendar::IsSquare(prefs.theme)) {
-        c.Rounded({0,0,w,h},l.cornerRadius,D2D1::ColorF(0,0,0,1.f/255));
+        if(presentation>=1.f)c.Rounded({0,0,w,h},l.cornerRadius,D2D1::ColorF(0,0,0,1.f/255));
         if(prefs.MaterialChoice()==calendar::Material::Solid)c.Rounded({0,0,w,h},l.cornerRadius,Color(prefs.PanelColor()));
         DrawSquareCalendar(c,w,h,model,prefs);
         if(outputLayout)*outputLayout=l;
@@ -782,7 +799,7 @@ bool CalendarRenderer::Render(const calendar::Preferences& prefs,const calendar:
     if(prefs.theme==calendar::Theme::Island) {
         const auto today=model.Today();
         if(model.Selected()==today&&date.year==today.year&&date.month==today.month)l.islandToday={};
-        c.Rounded({0,0,w,h},l.cornerRadius,D2D1::ColorF(0,0,0,1.f/255));
+        if(presentation>=1.f)c.Rounded({0,0,w,h},l.cornerRadius,D2D1::ColorF(0,0,0,1.f/255));
         if(prefs.MaterialChoice()==calendar::Material::Solid)c.Rounded({0,0,w,h},l.cornerRadius,Color(prefs.PanelColor()));
         DrawIslandCalendar(c,l,model,prefs,view);
         if(outputLayout)*outputLayout=l;
@@ -803,7 +820,7 @@ bool CalendarRenderer::Render(const calendar::Preferences& prefs,const calendar:
     const float titleWidth=split?c.Measure(label,l.monthFont):monthWidth+labelGap+yearWidth;
     l=CalculateCalendarLayout(prefs.theme,w,h,titleWidth,view.agendaOpen,prefs.boardView,rows); l.cornerRadius=panelCorner(l.cornerRadius); if(outputLayout) *outputLayout=l;
     // The same rounded body accepts input for every material, including none.
-    c.Rounded({0,0,w,h},l.cornerRadius,D2D1::ColorF(0,0,0,1.0f/255));
+    if(presentation>=1.f)c.Rounded({0,0,w,h},l.cornerRadius,D2D1::ColorF(0,0,0,1.0f/255));
     if(prefs.MaterialChoice()==calendar::Material::Solid){
         c.Rounded({0,0,w,h},l.cornerRadius,Color(prefs.PanelColor()));
         c.Rounded({.5f,.5f,w-1,h-1},l.cornerRadius-.5f,D2D1::ColorF(1,1,1,.08f),1);
@@ -970,3 +987,5 @@ bool CalendarRenderer::RenderPicker(const calendar::Preferences& prefs,const Cal
     return true;
 }
 } // namespace lume::platform::windows
+
+

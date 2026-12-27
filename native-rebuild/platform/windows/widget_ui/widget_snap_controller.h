@@ -16,8 +16,7 @@ class WidgetSnapController {
     }
     static BOOL CALLBACK Collect(HWND window,LPARAM parameter) {
         auto& neighbors=*reinterpret_cast<Neighbors*>(parameter);
-        DWORD process=0;GetWindowThreadProcessId(window,&process);
-        if(window==neighbors.owner||process!=GetCurrentProcessId()||!IsWindowVisible(window)||
+        if(window==neighbors.owner||!widget_snap::OwnOrPeer(window)||!IsWindowVisible(window)||
            IsIconic(window)||!widget_snap::Compatible(window))return TRUE;
         RECT bounds{};
         if(GetWindowRect(window,&bounds)){neighbors.bounds.push_back(Geometry(bounds));neighbors.windows.push_back(window);}
@@ -52,7 +51,7 @@ public:
     unsigned Edges()const{return edges_;}
     void Move(RECT& bounds) {
         Neighbors neighbors{owner_,{},{}};
-        EnumWindows(Collect,reinterpret_cast<LPARAM>(&neighbors));
+        widget_snap::Enumerate(Collect,reinterpret_cast<LPARAM>(&neighbors));
         if(neighbors_!=neighbors.windows)state_={};
         neighbors_=neighbors.windows;
         MONITORINFO monitor{};monitor.cbSize=sizeof(monitor);
@@ -72,7 +71,7 @@ public:
             case WMSZ_BOTTOMLEFT:edges=9;break;case WMSZ_BOTTOMRIGHT:edges=10;break;
         }
         Neighbors neighbors{owner_,{},{}};
-        EnumWindows(Collect,reinterpret_cast<LPARAM>(&neighbors));
+        widget_snap::Enumerate(Collect,reinterpret_cast<LPARAM>(&neighbors));
         state_=widget::DetectWidgetResize(Geometry(bounds),edges,neighbors.bounds,widget::SnapSpacing(GetDpiForWindow(owner_)));
         Publish(neighbors.windows);
     }

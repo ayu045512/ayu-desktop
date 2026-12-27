@@ -301,6 +301,7 @@ void Run() {
         L"LumeWidgetStressDesktopHost", L"Isolated desktop host", WS_POPUP | WS_VISIBLE,
         80, 80, 1000, 680, nullptr, nullptr, instance, nullptr)};
     Check(host.handle != nullptr, "create isolated desktop host");
+    desktop_level::MarkFixtureDesktopHost(host.handle);
     Check(CreateWindowExW(0, L"SHELLDLL_DefView", L"", WS_CHILD | WS_VISIBLE,
         0, 0, 1000, 680, host.handle, nullptr, instance, nullptr) != nullptr,
         "create isolated desktop icon view");

@@ -1,9 +1,9 @@
 import {escapeHTML as h} from './dom.js';
 import {settingsFrame,settingsSelect,syncSettingsSelect,syncSettingsControlBusy,settingsReset} from './settings-frame.js';
-import {glassSettingsSection} from './glass-settings.js';
+import {glassSettingsSection,glassMaterialValue} from './glass-settings.js';
 import {t} from './localization.js';
 
-const materials=()=>[['liquid-glass',t('液态玻璃','Liquid glass')],['frosted-glass',t('磨砂玻璃','Frosted glass')],['acrylic',t('亚克力材质','Acrylic')],['none',t('无材质','No material')]];
+const materials=()=>[['liquid-glass',t('液态玻璃','Liquid glass')],['frosted-glass',t('磨砂玻璃','Frosted glass')],['blur-glass',t('毛玻璃','Blur glass')],['acrylic',t('亚克力材质','Acrylic')],['none',t('无材质','No material')]];
 const busy=state=>['loading','saving'].includes(state.radialStatus);
 const screenshotSlot=6;
 
@@ -106,7 +106,7 @@ export function radialPage(state,tab='settings') {
   }).join('');
   const disabled=busy(state),recordLabel=t('录制快捷键','Record shortcut');
   const body=tab==='settings'?`<div class="setting-row"><label>${t('菜单项目','Menu slots')}</label><ol class="radial-slots" aria-label="${t('轮盘菜单项目','Radial menu slots')}">${slots}</ol></div>`+
-    `<div class="setting-row"><label for="radial-material">${t('材质设置','Material')}</label>${settingsSelect('radial-material',t('材质设置','Material'),state.radial.material,materials(),disabled)}</div>`+
+    `<div class="setting-row"><label for="radial-material">${t('材质设置','Material')}</label>${settingsSelect('radial-material',t('材质设置','Material'),glassMaterialValue('radial',state.radial.material),materials(),disabled)}</div>`+
     `<div class="setting-row"><label for="radial-shortcut">${t('快捷键','Shortcut')}</label><button type="button" id="radial-shortcut" class="radial-shortcut" data-radial-shortcut title="${h(recordLabel)}" aria-label="${h(recordLabel)}" aria-pressed="false" aria-disabled="${disabled}" ${disabled?'disabled':''}>${h(shortcutLabel(state.radial.shortcutCode))}</button><span class="radial-recorder-status" role="status" data-radial-recorder-status hidden></span></div>`+
     glassSettingsSection('radial')+
     `${settingsReset('radial-reset',disabled)}`:
@@ -122,7 +122,7 @@ export function syncRadialControls(root,state) {
     button.setAttribute('aria-checked',String(state.radial.enabled));button.disabled=disabled;
     button.title=t('轮盘菜单','Radial menu');
   });
-  syncSettingsSelect(root,'radial-material',state.radial.material,materials(),disabled,true);
+  syncSettingsSelect(root,'radial-material',glassMaterialValue('radial',state.radial.material),materials(),disabled,true);
   const material=root.querySelector('#radial-material');
   if(material)material.title=t('材质设置','Material');
   const recorder=root.querySelector('[data-radial-shortcut]');

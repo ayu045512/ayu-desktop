@@ -2,7 +2,7 @@
 
 **轻量的 Windows 桌面增强工具。** 把常用应用、桌面文件，以及时间、天气等信息集中到桌面上；每个组件均可独立启用。
 
-当前版本：**1.0.0** · Windows 10 / 11 x64（Windows 11 仍需独立实机验证） · AGPL-3.0
+当前版本：**1.0.1** · Windows 10 / 11 x64（Windows 11 仍需独立实机验证） · AGPL-3.0
 
 > 阿虞桌面是基于 [HloongDev/Lumedesktop](https://github.com/HloongDev/Lumedesktop) 的非官方修改版，拥有独立的名称和图标，与原作者及原项目没有官方从属关系。本项目尚在首发准备阶段；下载请以正式的 GitHub Release 为准。
 
@@ -22,7 +22,7 @@ Windows 10 / 11 的液态玻璃、磨砂玻璃和亚克力均直接透出桌面�
 
 ## 安装与更新
 
-1. 在本项目正式 Release 页下载 `Ayu-Desktop-1.0.0-x64-Setup.exe`，并按同一 Release 提供的 `Ayu-Desktop-1.0.0-SHA256.txt` 核对文件哈希；不要从来源不明的网盘下载。
+1. 在本项目正式 Release 页下载 `Ayu-Desktop-1.0.1-x64-Setup.exe`，并按同一 Release 提供的 `Ayu-Desktop-1.0.1-SHA256.txt` 核对文件哈希；不要从来源不明的网盘下载。
 2. 首次安装选择目标位置。安装器解释选择结果，在专用目录存放程序，不会用任意非空目录覆盖用户文件。
 3. 缺少 Microsoft Edge WebView2 运行时，安装器尝试从微软官方下载并验证数字签名后安装；已有运行时则跳过。无法联网时请先通过 [微软官方页面](https://developer.microsoft.com/microsoft-edge/webview2/) 安装。
 4. 更新前从系统托盘完全退出旧版，选择原安装目录覆盖更新；不必先卸载。个人数据及归档文件不随安装包分发，更新时保留本机已有个人数据。仍建议备份实际收纳目录和设置。

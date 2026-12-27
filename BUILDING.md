@@ -1,4 +1,4 @@
-# 阿虞桌面 1.0.0 构建指南
+# 阿虞桌面 1.0.1 构建指南
 
 本项目为 Windows x64 桌面应用。以下步骤使用公开源码及标准工具，不需要原开发电脑、
 用户安装目录、私人配置或原项目服务端。源码与第三方许可见 README 和 THIRD-PARTY.md。
@@ -42,7 +42,7 @@ https://api.nuget.org/v3-flatcontainer/microsoft.web.webview2/1.0.2903.40/micros
 ```powershell
 python edition/package.py build-artifacts/test-output --unsigned-test
 if ($LASTEXITCODE -ne 0) { throw 'Packaging failed' }
-./edition/test_install_paths.ps1 -Installer build-artifacts/test-output/Ayu-Desktop-1.0.0-x64-Setup.exe
+./edition/test_install_paths.ps1 -Installer build-artifacts/test-output/Ayu-Desktop-1.0.1-x64-Setup.exe
 ```
 
 使用全新的输出目录。打包会检查 UI 内置摘要、关键编译依赖、安装清单、解包内容、

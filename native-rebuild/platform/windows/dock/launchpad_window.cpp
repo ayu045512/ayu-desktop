@@ -1,11 +1,13 @@
 #include "platform/windows/edition.h"
 #include "platform/windows/material/acrylic_background.h"
+#include "platform/windows/material/selection_outline.h"
 #include "platform/windows/dock/launchpad_window.h"
 #include "platform/windows/dock/dock_popup_bounds.h"
 #include "platform/windows/widget_ui/window_layer_policy.h"
 #include "platform/windows/lume_window_ids.h"
 #include "platform/windows/dock/dock_sources.h"
 #include "platform/windows/dock/dock_spring.h"
+#include "platform/windows/widget_ui/widget_hover_settings.h"
 #include "platform/windows/dock/frame_clock.h"
 #include "platform/windows/widget_ui/layered_surface.h"
 #include "platform/windows/widget_ui/text_fit.h"
@@ -285,7 +287,7 @@ struct LaunchpadWindow::Impl {
     const bool compact;
     struct ItemMotion {
         DockSpring x, y, scale{1, 0};
-        bool placed = false;
+        bool placed = false, dragScale = false;
     };
     HINSTANCE instance;
     LaunchpadPorts ports;
@@ -1528,8 +1530,13 @@ struct LaunchpadWindow::Impl {
             const bool hovered = hoverKind == HitKind::Item && hover == static_cast<int>(i) && dragged < 0;
             moving |= m.x.Step(cell.x, dt, SlideOmega, SlideZeta, .05f, reducedMotion);
             moving |= m.y.Step(cell.y, dt, SlideOmega, SlideZeta, .05f, reducedMotion);
-            moving |= m.scale.Step(IsDragged(items[i]) ? 1.12f : hovered ? 1.06f : 1.f, dt, MagnifyOmega, MagnifyZeta, .0005f,
-                                   reducedMotion);
+            const bool held=IsDragged(items[i]);
+            if(held)m.dragScale=true;
+            const float target=held?1.12f:hovered?widget_hover::ItemScale(glass_scope::Dock,1.06f):1.f;
+            const bool scaleMoving=m.scale.Step(target,m.dragScale?dt:dt*widget_hover::Rate(glass_scope::Dock),
+                MagnifyOmega,MagnifyZeta,.0005f,reducedMotion);
+            if(!held&&!scaleMoving)m.dragScale=false;
+            moving |= scaleMoving;
         }
         return moving;
     }
@@ -1749,6 +1756,16 @@ struct LaunchpadWindow::Impl {
             canvas->ImageBitmap(image, iconRect, alpha);
         } else {
             canvas->Rounded(iconRect, icon * .22f * s, 0xffffff, .14f * alpha);
+        }
+        // The launchpad may occupy the screen; decorate the real hovered tile,
+        // never the panel/transparent surface or a dragged item.
+        if (!floating && !renaming && dragged < 0 && hoverKind == HitKind::Item &&
+            hover == static_cast<int>(index) && iconRect.width > 3.f && iconRect.height > 3.f) {
+            const auto outline = selection_outline::Get();
+            if (outline.mode != selection_outline::Mode::Off)
+                canvas->Outline({iconRect.x+1,iconRect.y+1,iconRect.width-2,iconRect.height-2},
+                    std::min(iconRect.width,iconRect.height)*.20f,outline.colorA,
+                    outline.mode==selection_outline::Mode::Solid?outline.colorA:outline.colorB,.86f*alpha,1.35f);
         }
         if (floating || (renaming && renameTile && entry.collection && entry.collectionId == renameId)) return;
         if(!layout.showNames&&!layout.list)return;
@@ -2915,7 +2932,7 @@ struct LaunchpadWindow::Impl {
                 self->stage=self->stageForeground=self->stageHandoff=false;
                 self->material.Detach();
             }
-            if(self->visible)self->Paint();
+            if(self->visible){self->Paint();if(self->hoverKind==HitKind::Item)self->Animate();}
             return 0;
         case LumeAcrylicChangedMessage:
             if(self->acrylic&&self->visible)self->Paint();
@@ -2995,4 +3012,5 @@ WidgetRect LaunchpadWindow::CategoryBoundsForTest(int id) const {
 }
 WidgetBitmap LaunchpadWindow::ContentSnapshot() const { return impl_->bitmap; }
 }  // namespace lume::platform::windows
+
 

@@ -32,9 +32,9 @@ using System.Runtime.InteropServices;
 
 [assembly: AssemblyProduct("阿虞桌面")]
 
-[assembly: AssemblyVersion("1.0.0")]
+[assembly: AssemblyVersion("1.0.1")]
 
-[assembly: AssemblyFileVersion("1.0.0")]
+[assembly: AssemblyFileVersion("1.0.1")]
 
 
 
@@ -1056,7 +1056,7 @@ static class Edition {
 
         var values=new Dictionary<string,object>{{"InstallLocation",dir},{"DisplayName",Name},
 
-            {"DisplayVersion","1.0.0"},{"DisplayIcon",Below(dir,Exe)},{"UninstallString","\""+Below(dir,Uninstaller)+"\""},
+            {"DisplayVersion","1.0.1"},{"DisplayIcon",Below(dir,Exe)},{"UninstallString","\""+Below(dir,Uninstaller)+"\""},
 
             {"NoModify",1},{"NoRepair",1},{"EstimatedSize",(int)(Files().Keys.Sum(f=>new FileInfo(Below(dir,f)).Length)/1024)}};
 
@@ -1263,7 +1263,7 @@ static class Edition {
 
             TextAt("阿虞桌面",28,20,280,44,21,ink,true);
 
-            TextAt("1.0.0  ·  安装和更新",315,30,200,28,10,blue,true);
+            TextAt("1.0.1  ·  安装和更新",315,30,200,28,10,blue,true);
 
             TextAt("Windows 10 / 11 x64 \u00b7 \u7f3a\u5c11\u65f6\u81ea\u52a8\u5b89\u88c5\u5fae\u8f6f WebView2",30,72,490,29,10,muted);
 

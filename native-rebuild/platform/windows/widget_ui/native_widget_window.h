@@ -19,7 +19,9 @@ struct WidgetWindowPorts {
     std::function<bool(float,float)> interactiveAt={};
     bool canRefresh=false;
     bool canDropFiles=false;
-    bool showCloseButton=true;
+    // Desktop widgets close through their right-click menus. The optional
+    // old glyph exists only for explicit isolated test fixtures.
+    bool showCloseButton=false;
     // Reserve a transparent strip below the glass body (DIP); foreground still
     // uses the full client area. The feature owns when this geometry changes.
     std::function<unsigned(float,float)> materialBottomInset={};
@@ -62,6 +64,27 @@ struct WidgetWindowPorts {
     // menu when set; choosing it sends WidgetAction::Create.
     std::wstring createLabel={};
     bool supportsNoMaterial=true;
+    // Explicitly owned lifecycle (Stop destroys the window). Retain desktop
+    // intent when Explorer hides it before publishing the Win+D foreground.
+    // Opt-in: old widgets and their established policies stay unchanged.
+    bool keepShowDesktopIntent=false;
+    // Some artwork surfaces deliberately have no selection border. Appended
+    // to preserve historical positional WidgetWindowPorts initializers.
+    bool selectionOutline=true;
+    bool wholeCardHover=true;
+    // Mouse-only canvas widgets must not take foreground from Explorer.
+    bool passiveMouse=false;
+    // Only the independently owned canvas renderer opts in. The caller supplies and continually
+    // revalidates an exact desktop host, never reparents a pre-existing HWND.
+    std::function<HWND()> desktopChildParent={};
+    std::function<bool(float,float)> dragBodyAt={};
+    // Optional visual resize affordance for sparse media layouts. The
+    // underlying saved rectangle and snapping placement remain unchanged.
+    std::function<unsigned(float,float)> resizeEdgesAt={};
+    std::function<std::optional<WidgetRect>()> resizeGuideBounds={};
+    // An ordinary organizer host, never its tabs, ghosts or nested popups,
+    // may opt in to the renderer's component order while remaining a Shelf.
+    bool adjustableOrganizer=false;
 };
 inline WidgetWindowPorts WithCreate(WidgetWindowPorts ports,std::wstring label){ports.createLabel=std::move(label);return ports;}
 inline WidgetWindowPorts WithGlassScope(WidgetWindowPorts ports,uint32_t scope){ports.glassScope=scope;return ports;}
@@ -94,3 +117,5 @@ private:
     std::unique_ptr<State> state_;
 };
 }
+
+

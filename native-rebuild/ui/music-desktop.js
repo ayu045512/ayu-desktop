@@ -1,9 +1,9 @@
 import {settingsFrame,settingsSelect,syncSettingsControlBusy,syncSettingsSelect} from './settings-frame.js';
-import {glassSettingsSection} from './glass-settings.js';
+import {glassSettingsSection,glassMaterialValue} from './glass-settings.js';
 import {t} from './localization.js';
 
 export const musicDesktopMaterials=()=>[
-  ['liquid-glass',t('液态玻璃','Liquid glass')],['frosted-glass',t('磨砂玻璃','Frosted glass')],['acrylic',t('亚克力材质','Acrylic')],
+  ['liquid-glass',t('液态玻璃','Liquid glass')],['frosted-glass',t('磨砂玻璃','Frosted glass')],['blur-glass',t('毛玻璃','Blur glass')],['acrylic',t('亚克力材质','Acrylic')],
 ];
 const desktopTitle=()=>t('桌面音乐','Desktop music');
 const desktopDescription=()=>t('在桌面显示 Windows 正在播放的媒体，支持播放、暂停与切歌。',
@@ -15,7 +15,7 @@ export function musicDesktopPage(controls={pending:true},tab='settings') {
     <button id="music-desktop-enabled" type="button" role="switch" aria-label="${desktopTitle()}" aria-checked="${!!controls.enabled}"
       class="switch${controls.enabled?' checked':''}" data-music-action="desktop-enabled" ${controls.pending?'disabled':''}><span></span></button></div>
     <div class="setting-row"><label for="music-desktop-material">${t('材质','Material')}</label>
-      ${settingsSelect('music-desktop-material',t('材质','Material'),controls.material||'liquid-glass',musicDesktopMaterials(),!!controls.pending)}</div>
+      ${settingsSelect('music-desktop-material',t('材质','Material'),glassMaterialValue('music',controls.material||'liquid-glass'),musicDesktopMaterials(),!!controls.pending)}</div>
     ${glassSettingsSection('music')}`;
   return `<section class="MusicDesktopSettings" data-music-root data-screen="desktop">${settingsFrame({
     title:desktopTitle(),description:desktopDescription(),tab,
@@ -33,7 +33,7 @@ export function syncMusicDesktopSettings(root,controls) {
     enabled.setAttribute('aria-checked',String(!!controls.enabled));
     syncSettingsControlBusy(enabled,!!controls.pending);
   }
-  syncSettingsSelect(settings,'music-desktop-material',controls.material||'liquid-glass',
+  syncSettingsSelect(settings,'music-desktop-material',glassMaterialValue('music',controls.material||'liquid-glass'),
     musicDesktopMaterials(),!!controls.pending);
   const status=settings.querySelector('.settings-card > .status');
   if(status) {

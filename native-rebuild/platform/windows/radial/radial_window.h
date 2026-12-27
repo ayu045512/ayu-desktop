@@ -3,6 +3,7 @@
 #include "platform/windows/material/widget_material_runtime.h"
 #include "platform/windows/widget_ui/widget_canvas.h"
 #include <functional>
+#include <array>
 #include <memory>
 namespace lume::platform::windows {
 class RadialWindow final {
@@ -18,7 +19,7 @@ public:
     HWND Handle()const;
     bool Visible()const;
     WidgetMaterialState MaterialState()const;
-    static void Draw(WidgetCanvas&,int hover);
+    static void Draw(WidgetCanvas&,int hover,const std::array<float,10>* iconScale=nullptr);
 private:
     struct Impl;
     std::unique_ptr<Impl> impl_;

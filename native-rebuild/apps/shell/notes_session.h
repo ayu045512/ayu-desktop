@@ -33,6 +33,8 @@ class NotesSession final {
     bool Restore();
     void SetMaterialSelectionHandler(NativeMaterialSelectionHandler);
     std::optional<std::wstring> HandleMaterialSelection(const NativeMaterialRequest &);
+    // Applies material to existing pinned notes without opening any windows.
+    bool ApplyThemeMaterial(bool frosted, bool acrylic);
     // Strict version 1, scope "notes". Returns the replies to post, in order,
     // or nullopt for an unrelated or invalid message (no side effects).
     std::optional<std::vector<std::wstring>> HandleMessage(const std::wstring &);

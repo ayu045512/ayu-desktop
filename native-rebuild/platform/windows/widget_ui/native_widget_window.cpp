@@ -1,10 +1,14 @@
 #include "platform/windows/edition.h"
 #include "platform/windows/material/acrylic_background.h"
 #include "platform/windows/widget_ui/native_widget_window.h"
+#include "platform/windows/widget_ui/widget_layer_order.h"
 #include "platform/windows/widget_ui/widget_corner.h"
+#include "platform/windows/widget_ui/preview_dismiss_watch.h"
 #include "platform/windows/lume_window_ids.h"
 #include "platform/windows/widget_ui/LumeWidgetMenu.h"
 #include "platform/windows/widget_ui/widget_snap_controller.h"
+#include "platform/windows/material/selection_outline.h"
+#include "platform/windows/widget_ui/hover_card_motion.h"
 #include "platform/windows/widget_ui/desktop_level.h"
 #include "platform/windows/widget_ui/widget_placement.h"
 #include "platform/windows/widget_ui/layered_surface.h"
@@ -21,18 +25,48 @@ namespace {
 constexpr wchar_t ClassName[]=L"LumeNativeDesktopWidget";
 // Deliberately outside the desktop class prefix: it is a surface, not a widget.
 constexpr wchar_t DisplayClassName[]=L"LumeWidgetDisplaySurface";
-constexpr UINT_PTR SnapTimer=0x6a41,RemoteSnapTimer=0x6a42;
+constexpr UINT_PTR SnapTimer=0x6a41,RemoteSnapTimer=0x6a42,IdleRasterTimer=0x6a45;
+static_assert(IdleRasterTimer!=hover_card::Timer,"raster trim and hover must have distinct timers");
+constexpr ULONGLONG IdleRasterAfterMs=6000;
 void DesktopLevel(HWND window){desktop_level::Place(window,true);}
 }
 struct NativeWidgetWindow::State {
     State(HINSTANCE instance,std::wstring title,widget::Limits limits,WidgetWindowPorts ports):
         instance(instance),title(std::move(title)),limits(limits),ports(std::move(ports)),prefs(widget::Defaults(limits)){}
     ~State(){Stop();}
-    bool ContentVisible()const{return !stopping&&window_layer::ContentVisible(window);}
+    bool Mounted()const{return mountedParent!=nullptr;}
+    bool MountValid()const{
+        return Mounted()&&ports.desktopChildParent&&ports.desktopChildParent()==mountedParent&&IsWindow(mountedParent)&&
+          (!window||(IsWindow(window)&&GetParent(window)==mountedParent));
+    }
+    bool ContentVisible()const{return !stopping&&(Mounted()?(MountValid()&&window&&IsWindowVisible(window)):window_layer::ContentVisible(window));}
+    bool PlaceMounted(RECT screen){
+        if(!MountValid()||!window)return false;
+        POINT at{screen.left,screen.top};RECT client{};
+        if(!ScreenToClient(mountedParent,&at)||!GetClientRect(mountedParent,&client))return false;
+        const int w=screen.right-screen.left,h=screen.bottom-screen.top;
+        if(w<=0||h<=0||w>client.right||h>client.bottom)return false;
+        at.x=std::clamp(at.x,0L,client.right-w);at.y=std::clamp(at.y,0L,client.bottom-h);
+        return SetWindowPos(window,nullptr,at.x,at.y,w,h,SWP_NOACTIVATE|SWP_NOZORDER)!=FALSE;
+    }
+    bool HoverPresentationAllowed()const{
+        // A future native-capture glass surface is separately positioned by its
+        // backend, so never scale just its content. Current glass modes are
+        // composited into this very bitmap. Bare/split widgets are safe too.
+        return ports.wholeCardHover&&(!ports.glass||prefs.transparent||prefs.solid||UseAcrylic()||display);
+    }
+    void ResetHoverPresentation(){
+        if(hoverMotion.Reset(window))hoverRedrawPending=true;
+        selectionHot=false;selectionNonClient=false;visualResizeHover=false;
+    }
+    void RequestHoverRedraw(){
+        if(hoverRedrawPending&&window)PostMessageW(window,hover_card::RedrawMessage(),0,0);
+    }
     void PublishVisibility(bool force=false){
         const bool next=ContentVisible();
         if(!force&&visibilityKnown&&contentVisible==next)return;
         contentVisible=next;visibilityKnown=true;
+        if(!next)ResetHoverPresentation();else RequestHoverRedraw();
         if(ports.contentVisibilityChanged)ports.contentVisibilityChanged(next);
     }
     widget::Preferences Bounds()const{
@@ -64,7 +98,7 @@ struct NativeWidgetWindow::State {
     }
     bool Place(){
         const auto rect=PlacementFor(prefs);
-        if(!rect||!SetWindowPos(window,nullptr,rect->left,rect->top,rect->right-rect->left,rect->bottom-rect->top,SWP_NOACTIVATE|SWP_NOZORDER))return false;
+        if(!rect||(Mounted()?!PlaceMounted(*rect):!SetWindowPos(window,nullptr,rect->left,rect->top,rect->right-rect->left,rect->bottom-rect->top,SWP_NOACTIVATE|SWP_NOZORDER)))return false;
         // A first placement becomes the user's baseline. Previously placed
         // windows retain their original geometry even on a smaller monitor.
         if(!prefs.placed)prefs=Bounds();
@@ -84,6 +118,7 @@ struct NativeWidgetWindow::State {
         const auto before=prefs;prefs=next;
         if(!window)return true;
         if(prefs.locked){moveAnchored=false;ClearSnapGuides();}
+        hoverMotion.ConfigureScope(window,HoverPresentationAllowed(),ports.glassScope);
         // A new configuration may lay the widget out differently.
         hitDirty=true;
         // The organizer is animated inside a layered surface. Moving/resizing
@@ -97,7 +132,7 @@ struct NativeWidgetWindow::State {
             return Place()&&Paint();
         };
         configuring=true;const bool ok=apply();configuring=false;
-        if(!ok){prefs=before;configuring=true;apply();configuring=false;}
+        if(!ok){prefs=before;hoverMotion.ConfigureScope(window,HoverPresentationAllowed(),ports.glassScope);configuring=true;apply();configuring=false;}
         return ok;
     }
     bool Start(){
@@ -107,11 +142,24 @@ struct NativeWidgetWindow::State {
         wc.hCursor=LoadCursorW(nullptr,IDC_ARROW);wc.lpszClassName=ClassName;wc.style=CS_DBLCLKS;
         if(!RegisterClassExW(&wc)&&GetLastError()!=ERROR_CLASS_ALREADY_EXISTS)return false;
         configuring=true;
-        window=CreateWindowExW(WS_EX_LAYERED|WS_EX_TOOLWINDOW|((ports.bottom||ports.shelf)?WS_EX_NOACTIVATE:0),ClassName,title.c_str(),WS_POPUP,
-            prefs.x,prefs.y,1,1,nullptr,nullptr,instance,this);
-        if(!window){configuring=false;return false;}
-        if(!window_layer::Register(window,window_layer::Kind::Desktop)){configuring=false;Stop();return false;}
-        if(ports.shelf)window_layer::KeepShowDesktopIntent(window);
+        if(ports.desktopChildParent){
+            mountedParent=ports.desktopChildParent();
+            if(!mountedParent||!ports.passiveMouse||ports.shelf||ports.bottom||ports.hitShape||ports.canDropFiles||
+               !ports.menu||!IsWindowVisible(mountedParent)||GetAncestor(mountedParent,GA_ROOT)!=mountedParent||
+               !AreDpiAwarenessContextsEqual(GetThreadDpiAwarenessContext(),GetWindowDpiAwarenessContext(mountedParent))){
+                mountedParent=nullptr;configuring=false;return false;
+            }
+        }
+        window=CreateWindowExW(WS_EX_LAYERED|WS_EX_TOOLWINDOW|((ports.bottom||ports.shelf||ports.passiveMouse)?WS_EX_NOACTIVATE:0),ClassName,title.c_str(),Mounted()?(WS_CHILD|WS_CLIPSIBLINGS):WS_POPUP,
+            Mounted()?0:prefs.x,Mounted()?0:prefs.y,1,1,mountedParent,nullptr,instance,this);
+        if(!window){mountedParent=nullptr;configuring=false;return false;}
+        if(Mounted()){
+            if(!MountValid()||GetDpiForWindow(window)!=GetDpiForWindow(mountedParent)||
+                !AreDpiAwarenessContextsEqual(GetWindowDpiAwarenessContext(window),GetWindowDpiAwarenessContext(mountedParent))){
+                configuring=false;Stop();return false;
+            }
+        }else if(!window_layer::Register(window,window_layer::Kind::Desktop)){configuring=false;Stop();return false;}
+        if(!Mounted()&&(ports.shelf||ports.keepShowDesktopIntent))window_layer::KeepShowDesktopIntent(window);
         if(ports.canDropFiles){
             DragAcceptFiles(window,TRUE);
             SetPropW(window,lume::window_ids::FileDropProp,reinterpret_cast<HANDLE>(1));
@@ -119,12 +167,21 @@ struct NativeWidgetWindow::State {
         SetPropW(window,lume::window_ids::DesktopWidgetProp,reinterpret_cast<HANDLE>(1));dpi=GetDpiForWindow(window);if(!dpi)dpi=96;
         if(ports.bottom)SetPropW(window,lume::window_ids::DesktopBottomProp,reinterpret_cast<HANDLE>(1));
         if(ports.shelf)SetPropW(window,lume::window_ids::DesktopShelfProp,reinterpret_cast<HANDLE>(1));
+        if(!Mounted()&&!ports.bottom&&!ports.hitShape)SetPropW(window,L"AyuLegacyVisualEligible",reinterpret_cast<HANDLE>(1));
+        if(!ports.bottom&&!ports.hitShape&&(!ports.shelf||ports.adjustableOrganizer)){
+            widget_layers::SetScope(window,ports.glassScope);
+            widget_layers::SetOrganizerRoot(window,!Mounted()&&ports.shelf&&ports.adjustableOrganizer);
+        }
         SetPropW(window,widget_snap::Capability,reinterpret_cast<HANDLE>(1));snap.Bind(window);
         if(ports.hitShape&&!CreateDisplay()){configuring=false;Stop();return false;}
-        canvas=std::make_unique<WidgetCanvas>();hitDirty=true;
+        canvas=std::make_unique<WidgetCanvas>();hitDirty=true;hoverMotion.ConfigureScope(window,HoverPresentationAllowed(),ports.glassScope);hoverMotion.Reset(window);
         const bool ok=Place()&&Paint();configuring=false;
         if(!ok){Stop();return false;}
-        DesktopLevel(window);
+        if(Mounted()){
+            if(!MountValid()||!SetWindowPos(window,HWND_TOP,0,0,0,0,SWP_NOMOVE|SWP_NOSIZE|SWP_NOACTIVATE|SWP_SHOWWINDOW)){
+                placementFailed=true;Stop();return false;
+            }
+        }else DesktopLevel(window);
         // Placement already falls back to a show without a z-order request; a
         // still hidden window means the desktop layer refused it outright.
         if(!IsWindowVisible(window)&&!window_layer::Suppressed(window)){placementFailed=true;Stop();return false;}
@@ -132,10 +189,11 @@ struct NativeWidgetWindow::State {
         return true;
     }
     void Stop(){
-        stopping=true;PublishVisibility();moveAnchored=false;interacting=false;ClearSnapGuides();material.Detach();
-        if(window){auto old=window;window=nullptr;if(GetCapture()==old)ReleaseCapture();DestroyWindow(old);}
+        stopping=true;ResetHoverPresentation();PublishVisibility();moveAnchored=false;interacting=false;ClearSnapGuides();material.Detach();
+        if(window){auto old=window;KillTimer(old,IdleRasterTimer);RemovePropW(old,L"AyuIdleRasterTrimmed");window=nullptr;if(GetCapture()==old)ReleaseCapture();DestroyWindow(old);}
+        idleRasterArmed=false;lastRasterPaint=0;
         if(display){RemovePropW(display,lume::window_ids::DesktopCompanionOwnerProp);DestroyWindow(display);display=nullptr;}
-        surface.Release();displaySurface.Release();canvas.reset();bitmap={};hitBitmap={};hover=false;pressed=false;stopping=false;
+        surface.Release();displaySurface.Release();canvas.reset();bitmap={};hitBitmap={};presentedScale=1.f;presentedCenterX=presentedCenterY=0;hover=false;pressed=false;selectionHot=false;hoverRedrawPending=false;bodyDragPending=false;childGesture=0;mountedParent=nullptr;stopping=false;
     }
     // The click-through window that shows a hitShape widget's frames. It is
     // not owned (an owned window would stay above the widget): the desktop
@@ -174,8 +232,27 @@ struct NativeWidgetWindow::State {
     }
     bool CloseAt(float x,float y)const{return ports.showCloseButton&&x>=Width()-26&&x<Width()-6&&y>=4&&y<24;}
     bool UseAcrylic() const { return !prefs.transparent && !prefs.solid && (prefs.acrylic || (edition::DrawnGlass(prefs.frosted) && ports.glass && !ports.bottom)); }
+    // A layered child keeps its last submitted pixels in Windows even when
+    // our WIC target, bitmap readback and staging DIB are released. Old
+    // legacy input roots retain their staging DIB for immediate raw fallback.
+    void RasterPainted(){
+        if(!window||(!Mounted()&&!GetPropW(window,L"AyuDesktopLegacyMaskActive")))return;
+        RemovePropW(window,L"AyuIdleRasterTrimmed");lastRasterPaint=GetTickCount64();
+        if(!idleRasterArmed)idleRasterArmed=SetTimer(window,IdleRasterTimer,1000,nullptr)!=0;
+    }
+    void TrimIdleRaster(){
+        if(!idleRasterArmed||!window||stopping||configuring||interacting||menu||bodyDragPending||GetCapture()==window||
+           hoverMotion.Active()||GetTickCount64()-lastRasterPaint<IdleRasterAfterMs)return;
+        KillTimer(window,IdleRasterTimer);idleRasterArmed=false;
+        if(!Mounted()&&!GetPropW(window,L"AyuDesktopLegacyMaskActive"))return;
+        if(Mounted())surface.Release();
+        canvas.reset();bitmap={};
+        SetPropW(window,L"AyuIdleRasterTrimmed",reinterpret_cast<HANDLE>(1));
+    }
     bool Paint(const RECT* placement=nullptr){
-        if(!window||!canvas||stopping)return false;
+        if(!window||stopping)return false;
+        if(!canvas)canvas=std::make_unique<WidgetCanvas>();
+        hoverMotion.SyncScope(window,HoverPresentationAllowed(),ports.glassScope);
         const auto w=placement?static_cast<float>(placement->right-placement->left)*96/dpi:Width();
         const auto h=placement?static_cast<float>(placement->bottom-placement->top)*96/dpi:Height();
         const POINT at=placement?POINT{placement->left,placement->top}:POINT{};
@@ -190,6 +267,19 @@ struct NativeWidgetWindow::State {
         const float body=ports.materialBottomInset?std::max(1.f,h-static_cast<float>(ports.materialBottomInset(w,h))):h;
         const auto reveal=ports.revealBounds?ports.revealBounds(w,h):std::nullopt;
         const auto pane=reveal.value_or(WidgetRect{0,0,w,body});
+        // The shelf reveal starts from the exact rendered folded strip.
+        // Reuse its hover presentation and center of the growing pane;
+        // snapping to 1.0 around the expanded HWND displaced its title glyphs.
+        const bool shelfReveal=ports.shelf&&reveal.has_value();
+        const float presentation=interacting||menu||(reveal&&!shelfReveal)?1.f:hoverMotion.Scale();
+        // Keep the old invisible hit body at its full original size. Material
+        // and every visible child/outline grow together inside the same HWND.
+        const bool fixedHit=presentation<1.f&&!ports.bottom&&!display;
+        if(fixedHit)canvas->Rounded(pane,radius,0xffffff,1.f/255);
+        // Keep exact last successfully submitted visual transform for
+        // sparse-media edge hit testing. The actual HWND stays fixed.
+        const float centerX=shelfReveal?pane.x+pane.width*.5f:w*.5f,centerY=shelfReveal?pane.y+pane.height*.5f:h*.5f;
+        canvas->Presentation(presentation,centerX,centerY);
         edition::Pane(window,prefs.acrylic,prefs.frosted);
         if(!UseAcrylic()) ForgetAcrylicWindow(window);
         if(UseAcrylic()) PaintAcrylic(*canvas,window,ports.glassScope,pane,radius,placement?&at:nullptr);
@@ -197,7 +287,10 @@ struct NativeWidgetWindow::State {
         // A bottom widget (the spectrum) has no hit surface at all: only what it
         // draws catches the mouse, and clicks elsewhere reach the Dock or icons.
         // With a hitShape its frames go to the display window instead.
-        else if(!ports.bottom&&!display)canvas->Rounded(pane,radius,0xffffff,!prefs.transparent&&!ports.glass&&ports.hoverPane&&(hover||pressed)?.08f:1.f/255);
+        else if(!ports.bottom&&!display){
+            const float alpha=!prefs.transparent&&!ports.glass&&ports.hoverPane&&(hover||pressed)?.08f:1.f/255;
+            if(!fixedHit||alpha>1.f/255)canvas->Rounded(pane,radius,0xffffff,alpha);
+        }
         const bool clipped=reveal&&canvas->PushClip(pane);
         if(clipped)canvas->Offset(pane.x,pane.y);
         if(ports.draw)ports.draw(*canvas,w,h);
@@ -208,13 +301,31 @@ struct NativeWidgetWindow::State {
             canvas->Line(w-20,10,w-12,18,0xffffff,.9f,1.2f);
             canvas->Line(w-12,10,w-20,18,0xffffff,.9f,1.2f);
         }
+        const auto outline=selection_outline::Get();
+        if(ports.selectionOutline&&outline.mode!=selection_outline::Mode::Off&&!ports.bottom&&(selectionHot||pressed||interacting)&&pane.width>4&&pane.height>4){
+            const auto b=outline.mode==selection_outline::Mode::Solid?outline.colorA:outline.colorB;
+            canvas->Outline({pane.x+1,pane.y+1,pane.width-2,pane.height-2},std::max(1.f,radius-1),outline.colorA,b,.94f,1.65f);
+        }
+        canvas->Offset(0,0);canvas->Scale(1);canvas->Presentation(1,0,0);
         const unsigned edges=snap.Edges()|remoteEdges;
         widget_snap::SetEdges(window,edges);
         const float inset=radius;
-        if(edges&widget_snap::Left)canvas->Line(1,inset,1,h-inset,0x0a84ff,.9f,2);
-        if(edges&widget_snap::Right)canvas->Line(w-1,inset,w-1,h-inset,0x0a84ff,.9f,2);
-        if(edges&widget_snap::Top)canvas->Line(inset,1,w-inset,1,0x0a84ff,.9f,2);
-        if(edges&widget_snap::Bottom)canvas->Line(inset,h-1,w-inset,h-1,0x0a84ff,.9f,2);
+        const auto visual=ports.resizeGuideBounds?ports.resizeGuideBounds():std::nullopt;
+        if(visual&&visual->width>2&&visual->height>2){
+            const auto px=[&](float x){return std::clamp(centerX+(x-centerX)*presentation,1.f,w-1);};
+            const auto py=[&](float y){return std::clamp(centerY+(y-centerY)*presentation,1.f,h-1);};
+            const float left=px(visual->x),right=px(visual->x+visual->width);
+            const float top=py(visual->y),bottom=py(visual->y+visual->height);
+            if(edges&widget_snap::Left)canvas->Line(left,top,left,bottom,0x0a84ff,.9f,2);
+            if(edges&widget_snap::Right)canvas->Line(right,top,right,bottom,0x0a84ff,.9f,2);
+            if(edges&widget_snap::Top)canvas->Line(left,top,right,top,0x0a84ff,.9f,2);
+            if(edges&widget_snap::Bottom)canvas->Line(left,bottom,right,bottom,0x0a84ff,.9f,2);
+        }else{
+            if(edges&widget_snap::Left)canvas->Line(1,inset,1,h-inset,0x0a84ff,.9f,2);
+            if(edges&widget_snap::Right)canvas->Line(w-1,inset,w-1,h-inset,0x0a84ff,.9f,2);
+            if(edges&widget_snap::Top)canvas->Line(inset,1,w-inset,1,0x0a84ff,.9f,2);
+            if(edges&widget_snap::Bottom)canvas->Line(inset,h-1,w-inset,h-1,0x0a84ff,.9f,2);
+        }
         if(placement&&ports.shelf){
             const auto nextPixels=static_cast<std::size_t>(placement->right-placement->left)*(placement->bottom-placement->top);
             // The DIB and WIC surfaces already follow the compact HWND. Release
@@ -222,9 +333,9 @@ struct NativeWidgetWindow::State {
             if(nextPixels&&nextPixels<bitmap.pixels.capacity()/4)std::vector<std::uint32_t>{}.swap(bitmap.pixels);
         }
         if(!canvas->Finish(bitmap))return false;
-        if(display)return PaintSplit(w,h);
+        if(display){const bool ok=PaintSplit(w,h);if(ok&&ContentVisible())hoverRedrawPending=false;return ok;}
         const bool ok=surface.Present(window,bitmap,placement?&at:nullptr);
-        if(ok)UpdateMaterial();
+        if(ok){presentedScale=presentation;presentedCenterX=centerX;presentedCenterY=centerY;if(Mounted())widget_layers::RecordMounted(window,static_cast<LONG>(bitmap.width),static_cast<LONG>(bitmap.height),bitmap.pixels.data());if(ContentVisible())hoverRedrawPending=false;UpdateMaterial();RasterPainted();}
         return ok;
     }
     // A hitShape widget: the frame shows through the click-through display
@@ -269,22 +380,45 @@ struct NativeWidgetWindow::State {
         }
         if(material.State()==WidgetMaterialState::Detached)material.Attach(p);else material.Update(p);
     }
+    bool HasVisualResize()const{return ports.resizeEdgesAt&&ports.resizeGuideBounds&&ports.resizeGuideBounds().has_value();}
+    LPARAM VisualClientPoint(LPARAM input)const{
+        if(!HasVisualResize()||presentedScale>=1.f)return input;
+        const float scale=std::max(.01f,presentedScale);
+        const float x=GET_X_LPARAM(input)*96.f/dpi,y=GET_Y_LPARAM(input)*96.f/dpi;
+        const auto px=static_cast<int>(std::lround((presentedCenterX+(x-presentedCenterX)/scale)*dpi/96.f));
+        const auto py=static_cast<int>(std::lround((presentedCenterY+(y-presentedCenterY)/scale)*dpi/96.f));
+        return MAKELPARAM(px,py);
+    }
+    unsigned ResizeEdges(float x,float y)const{
+        if(prefs.locked)return 0;
+        if(HasVisualResize()){
+            const float scale=std::max(.01f,presentedScale);
+            return ports.resizeEdgesAt(presentedCenterX+(x-presentedCenterX)/scale,presentedCenterY+(y-presentedCenterY)/scale)&15u;
+        }
+        return (x<8?1u:0u)|(x>=Width()-8?2u:0u)|(y<8?4u:0u)|(y>=Height()-8?8u:0u);
+    }
+    static LRESULT ResizeHit(unsigned edge){
+        switch(edge){case 1:return HTLEFT;case 2:return HTRIGHT;case 4:return HTTOP;case 8:return HTBOTTOM;
+            case 5:return HTTOPLEFT;case 6:return HTTOPRIGHT;case 9:return HTBOTTOMLEFT;case 10:return HTBOTTOMRIGHT;default:return HTCLIENT;}
+    }
+    static LPCWSTR ResizeCursor(unsigned edge){
+        switch(edge){case 5:case 10:return IDC_SIZENWSE;case 6:case 9:return IDC_SIZENESW;
+            case 1:case 2:return IDC_SIZEWE;case 4:case 8:return IDC_SIZENS;default:return IDC_ARROW;}
+    }
+    void BeginManualGesture(HWND hwnd,LPARAM l,unsigned gesture){
+        childGesture=gesture;childStart={GET_X_LPARAM(l),GET_Y_LPARAM(l)};ClientToScreen(hwnd,&childStart);
+        GetWindowRect(hwnd,&childOrigin);interacting=true;resizing=gesture!=16;widget_snap::BeginInteraction(hwnd);SetCapture(hwnd);
+        if(GetCapture()!=hwnd){childGesture=0;interacting=false;ClearSnapGuides();}
+    }
     LRESULT Hit(LPARAM pos)const{
         POINT pt{GET_X_LPARAM(pos),GET_Y_LPARAM(pos)};ScreenToClient(window,&pt);
-        const float x=static_cast<float>(pt.x)*96/dpi,y=static_cast<float>(pt.y)*96/dpi,w=Width(),h=Height();
-        if(CloseAt(x,y)||(ports.interactiveAt&&ports.interactiveAt(x,y)))return HTCLIENT;
-        if(!prefs.locked){
-            const bool left=x<8,right=x>=w-8,top=y<8,bottom=y>=h-8;
-            if(top&&left)return HTTOPLEFT;
-            if(top&&right)return HTTOPRIGHT;
-            if(bottom&&left)return HTBOTTOMLEFT;
-            if(bottom&&right)return HTBOTTOMRIGHT;
-            if(left)return HTLEFT;
-            if(right)return HTRIGHT;
-            if(top)return HTTOP;
-            if(bottom)return HTBOTTOM;
-        }
-        return HTCLIENT;
+        const float x=static_cast<float>(pt.x)*96/dpi,y=static_cast<float>(pt.y)*96/dpi;
+        if(CloseAt(x,y))return HTCLIENT;
+        // Media edges deliberately take priority over poster click/drag
+        // actions. Other widgets retain their established hit precedence.
+        if(HasVisualResize())return ResizeHit(ResizeEdges(x,y));
+        if(ports.interactiveAt&&ports.interactiveAt(x,y))return HTCLIENT;
+        return ResizeHit(ResizeEdges(x,y));
     }
     void Menu(POINT point){
         if(menu)return;
@@ -311,6 +445,17 @@ struct NativeWidgetWindow::State {
         auto* s=reinterpret_cast<State*>(GetWindowLongPtrW(hwnd,GWLP_USERDATA));
         if(message==WM_NCCREATE){s=static_cast<State*>(reinterpret_cast<CREATESTRUCTW*>(l)->lpCreateParams);s->window=hwnd;SetWindowLongPtrW(hwnd,GWLP_USERDATA,reinterpret_cast<LONG_PTR>(s));}
         if(!s)return DefWindowProcW(hwnd,message,w,l);
+        if(message==WM_TIMER&&w==IdleRasterTimer){s->TrimIdleRaster();return 0;}
+        if(message==WM_TIMER&&w==hover_card::Timer){
+            if(!s->ContentVisible()){s->ResetHoverPresentation();return 0;}
+            if(s->hoverMotion.Step(hwnd))s->Paint();
+            return 0;
+        }
+        if(message==hover_card::RedrawMessage()){
+            if(s->hoverRedrawPending&&s->ContentVisible())s->Paint();
+            return 0;
+        }
+        if(message==WM_SETTINGCHANGE&&s->hoverMotion.ConfigureScope(hwnd,s->HoverPresentationAllowed(),s->ports.glassScope)&&s->ContentVisible())s->Paint();
         // Internal guide timers are consumed before a module's WM_TIMER port.
         if(message==WM_TIMER&&(w==SnapTimer||w==RemoteSnapTimer)) {
             KillTimer(hwnd,w);
@@ -334,26 +479,27 @@ struct NativeWidgetWindow::State {
             if(changed)s->Paint();
             return 0;
         }
-        if(message==WM_WINDOWPOSCHANGING)desktop_level::Changing(l);  // stays at desktop level when activated
+        if(message==WM_WINDOWPOSCHANGING&&!s->Mounted())desktop_level::Changing(l);  // stays at desktop level when activated
         // A bottom widget (the spectrum) never activates: activation, including
         // the drag move loop, would lift it over the Dock and take its clicks.
-        if(message==WM_MOUSEACTIVATE&&s->ports.bottom)return MA_NOACTIVATE;
+        if(message==WM_MOUSEACTIVATE&&(s->ports.bottom||s->Mounted()))return MA_NOACTIVATE;
         if(message==WM_MOUSEACTIVATE){
             if(s->ports.shelf&&s->ports.event){
                 if(const auto result=s->ports.event(hwnd,message,w,l))return *result;
             }
             desktop_level::Select(hwnd);
+            if(s->ports.passiveMouse)return MA_NOACTIVATE;
         }
         // Anything that still lifts it (activation, a move) puts it back at once.
         // A raise on activation can arrive with SWP_NOZORDER (Changing() set it)
         // yet still lift the window, so check every change and activation.
-        if((message==WM_WINDOWPOSCHANGED||message==WM_ACTIVATE||message==WM_EXITSIZEMOVE)&&s->ports.bottom&&!s->stopping&&desktop_level::placingWindow!=hwnd&&
+        if((message==WM_WINDOWPOSCHANGED||message==WM_ACTIVATE||message==WM_EXITSIZEMOVE)&&s->ports.bottom&&!s->stopping&&!desktop_level::IsPlacing(hwnd)&&
            IsWindowVisible(hwnd))
             PostMessageW(hwnd,desktop_level::Message(),0,0);
         // Explicit shelf focus (files/search/editing) can still let Explorer
         // put the window below its desktop. Correct only a proven bad order;
         // Place supplies the existing no-activation and guarded retry path.
-        if(s->ports.shelf&&!s->stopping&&!s->configuring&&desktop_level::placingWindow!=hwnd&&
+        if(s->ports.shelf&&!s->stopping&&!s->configuring&&!desktop_level::IsPlacing(hwnd)&&
            (message==WM_WINDOWPOSCHANGED||(message==WM_ACTIVATE&&LOWORD(w)!=WA_INACTIVE))){
             const auto host=desktop_level::OrdinaryVerifiedDesktopHost(hwnd,false,false,GetForegroundWindow());
             if(host&&desktop_level::Above(host,hwnd))desktop_level::Place(hwnd,false);
@@ -369,15 +515,95 @@ struct NativeWidgetWindow::State {
         if(message==WM_SETTINGCHANGE&&w==SPI_SETDESKWALLPAPER&&s->UseAcrylic())InvalidateAcrylicWallpaper();
         if(message==widget_corner::Message()){if(!s->stopping&&IsWindowVisible(hwnd))s->Paint();return 0;}
         if(message==desktop_level::Message()){
-            if(!s->stopping&&IsWindowVisible(hwnd))desktop_level::Place(hwnd,false);
+            if(!s->Mounted()&&!s->stopping&&IsWindowVisible(hwnd))desktop_level::Place(hwnd,false);
             return 0;
         }
         if(message==WM_SETTINGCHANGE&&w==SPI_SETWORKAREA)s->WorkAreaChanged();
-        if(!s->stopping&&s->ports.event){
+        // Observe local enter/leave before business events, without consuming
+        // them. The independent global outline follows the same live hover.
+        const unsigned pressedVisualEdge=message==WM_LBUTTONDOWN&&s->HasVisualResize()?
+            s->ResizeEdges(GET_X_LPARAM(l)*96.f/s->dpi,GET_Y_LPARAM(l)*96.f/s->dpi):0u;
+        const auto visualPress=message==WM_LBUTTONDOWN?s->VisualClientPoint(l):l;
+        const bool visualEdgeMove=s->HasVisualResize()&&
+            ((message==WM_MOUSEMOVE&&s->ResizeEdges(GET_X_LPARAM(l)*96.f/s->dpi,GET_Y_LPARAM(l)*96.f/s->dpi))||
+            (message==WM_NCMOUSEMOVE&&w>=HTLEFT&&w<=HTBOTTOMRIGHT));
+        if(!s->stopping&&s->ContentVisible()){
+            if(message==WM_MOUSEMOVE||message==WM_NCMOUSEMOVE){
+                const bool nonClient=message==WM_NCMOUSEMOVE;
+                if(!s->selectionHot||s->selectionNonClient!=nonClient||s->visualResizeHover!=visualEdgeMove){
+                    const bool needsPaint=!s->selectionHot&&s->ports.selectionOutline&&selection_outline::Get().mode!=selection_outline::Mode::Off&&!s->ports.bottom;
+                    s->selectionHot=true;s->selectionNonClient=nonClient;
+                    TRACKMOUSEEVENT track{sizeof(track),TME_LEAVE|(nonClient?TME_NONCLIENT:0u),hwnd,0};
+                    TrackMouseEvent(&track);
+                    s->visualResizeHover=visualEdgeMove;
+                    bool immediate=false;
+                    if(visualEdgeMove)s->hoverMotion.Hold(hwnd);
+                    else immediate=s->hoverMotion.Aim(hwnd,true);
+                    if(needsPaint||immediate)s->Paint();
+                }
+            }else if(message==WM_MOUSELEAVE||message==WM_NCMOUSELEAVE){
+                if(s->selectionHot&&s->selectionNonClient==(message==WM_NCMOUSELEAVE)){
+                    s->selectionHot=false;s->visualResizeHover=false;
+                    const bool immediate=s->hoverMotion.Aim(hwnd,false);
+                    if(immediate||(s->ports.selectionOutline&&selection_outline::Get().mode!=selection_outline::Mode::Off))s->Paint();
+                }
+            }else if(message==WM_LBUTTONDOWN||message==WM_LBUTTONDBLCLK||message==WM_CONTEXTMENU||
+                message==WM_ENTERSIZEMOVE){
+                // The feature sees its original scale and exact hit geometry
+                // before any click, drag, context menu, or system resize.
+                if(s->hoverMotion.Aim(hwnd,true,true))s->Paint();
+            }else if(message==WM_EXITSIZEMOVE||message==WM_CAPTURECHANGED||message==WM_LBUTTONUP){
+                if(s->hoverMotion.Aim(hwnd,s->selectionHot))s->Paint();
+            }
+        }else if(s->selectionHot||s->hoverMotion.Active())s->ResetHoverPresentation();
+        // Mounted media widgets receive only client mouse messages even
+        // over their resize bands. Claim a visual edge before a click-to-open
+        // feature can capture the press, keeping the original native resize
+        // geometry and saving only when the gesture finishes.
+        if(!s->stopping&&!s->childGesture&&!s->prefs.locked&&message==WM_LBUTTONDOWN&&s->HasVisualResize()){
+            const unsigned edge=pressedVisualEdge;
+            if(edge){
+                if(s->ports.event)s->ports.event(hwnd,WM_MOUSELEAVE,0,0);
+                s->BeginManualGesture(hwnd,l,edge);return 0;
+            }
+        }
+        // Features with click-to-open bodies share the press with a deferred native move.
+        // Never let a click-only handler swallow a real drag; keep double-click behavior.
+        if(!s->stopping&&!s->prefs.locked&&message==WM_LBUTTONDOWN&&s->ports.dragBodyAt&&
+           s->ports.dragBodyAt(GET_X_LPARAM(visualPress)*96.f/s->dpi,GET_Y_LPARAM(visualPress)*96.f/s->dpi)){
+            s->bodyDragPending=true;s->bodyPressLogical=visualPress;s->bodyPressRaw=l;s->childStart={GET_X_LPARAM(l),GET_Y_LPARAM(l)};ClientToScreen(hwnd,&s->childStart);
+            GetWindowRect(hwnd,&s->childOrigin);
+            if(s->ports.event)s->ports.event(hwnd,message,w,visualPress);
+            return 0;
+        }
+        if(s->bodyDragPending&&message==WM_MOUSEMOVE&&!(w&MK_LBUTTON)){
+            s->bodyDragPending=false;
+            if(s->ports.event)s->ports.event(hwnd,WM_CAPTURECHANGED,0,0);
+        }
+        if(s->bodyDragPending&&message==WM_MOUSELEAVE&&GetCapture()!=hwnd)s->bodyDragPending=false;
+        if(s->bodyDragPending&&message==WM_MOUSEMOVE){
+            POINT pt{GET_X_LPARAM(l),GET_Y_LPARAM(l)};ClientToScreen(hwnd,&pt);
+            if(std::abs(pt.x-s->childStart.x)>=GetSystemMetrics(SM_CXDRAG)||std::abs(pt.y-s->childStart.y)>=GetSystemMetrics(SM_CYDRAG)){
+                s->bodyDragPending=false;
+                if(GetCapture()!=hwnd)SetCapture(hwnd);
+                s->childGesture=16;s->interacting=true;s->resizing=false;
+                if(s->ports.event)s->ports.event(hwnd,WM_CAPTURECHANGED,0,0);
+                widget_snap::BeginInteraction(hwnd);
+            }
+        }
+        if(s->bodyDragPending&&message==WM_LBUTTONUP){
+            s->bodyDragPending=false;
+            const auto release=MAKELPARAM(GET_X_LPARAM(s->bodyPressLogical)+GET_X_LPARAM(l)-GET_X_LPARAM(s->bodyPressRaw),
+                GET_Y_LPARAM(s->bodyPressLogical)+GET_Y_LPARAM(l)-GET_Y_LPARAM(s->bodyPressRaw));
+            if(s->ports.event)s->ports.event(hwnd,message,w,release);
+            return 0;
+        }
+        if(message==WM_CAPTURECHANGED||message==WM_CANCELMODE)s->bodyDragPending=false;
+        if(!s->stopping&&!s->childGesture&&s->ports.event){
             // Shell drag-image queries are registered messages, outside the
             // ordinary input-message switch below. Let the source supply its icon.
             static const UINT dragImageMessage=RegisterWindowMessageW(L"ShellGetDragImage");
-            if(dragImageMessage&&message==dragImageMessage)
+            if((dragImageMessage&&message==dragImageMessage)||message==CanvasPreviewDismissMessage())
                 if(const auto result=s->ports.event(hwnd,message,w,l))return *result;
             switch(message){
                 case WM_TIMER:case WM_TIMECHANGE:case WM_SETTINGCHANGE:case WM_POWERBROADCAST:
@@ -385,14 +611,63 @@ struct NativeWidgetWindow::State {
                 case WM_LBUTTONDOWN:case WM_LBUTTONDBLCLK:case WM_SETFOCUS:case WM_KILLFOCUS:
                 case WM_MOUSEMOVE:case WM_MOUSEHOVER:case WM_MOUSELEAVE:case WM_LBUTTONUP:case WM_CAPTURECHANGED:case WM_SETCURSOR:
                 case WM_DROPFILES:case WM_COMMAND:case WM_CONTEXTMENU:case WM_GETMINMAXINFO:case WM_CTLCOLOREDIT:
-                    if(const auto result=s->ports.event(hwnd,message,w,l))return *result;
+                    if(const auto result=s->ports.event(hwnd,message,w,message==WM_MOUSEMOVE?s->VisualClientPoint(l):message==WM_LBUTTONDOWN?visualPress:l))return *result;
                     break;
             }
+        }
+        if(s->Mounted()||s->childGesture){
+            // Child resize/move cannot use a top-level system sizing loop.
+            // Interactive feature input was already dispatched above.
+            if(s->Mounted()&&message==WM_NCHITTEST)return HTCLIENT;
+            if(message==WM_SETCURSOR&&!s->prefs.locked){
+                POINT pt{};if(GetCursorPos(&pt)&&ScreenToClient(hwnd,&pt)){
+                    const float x=pt.x*96.f/s->dpi,y=pt.y*96.f/s->dpi;
+                    if(s->HasVisualResize()||!(s->ports.interactiveAt&&s->ports.interactiveAt(x,y))){
+                        const unsigned edge=s->childGesture&&s->childGesture!=16?s->childGesture:s->ResizeEdges(x,y);
+                        SetCursor(LoadCursorW(nullptr,ResizeCursor(edge)));return TRUE;
+                    }
+                }
+            }
+            if(message==WM_RBUTTONUP){POINT pt{GET_X_LPARAM(l),GET_Y_LPARAM(l)};ClientToScreen(hwnd,&pt);s->Menu(pt);return 0;}
+            if(message==WM_LBUTTONDOWN&&!s->prefs.locked){
+                const float x=GET_X_LPARAM(l)*96.f/s->dpi,y=GET_Y_LPARAM(l)*96.f/s->dpi;
+                const auto edge=s->ResizeEdges(x,y);
+                s->BeginManualGesture(hwnd,l,edge?edge:16u);return 0;
+            }
+            if(message==WM_MOUSEMOVE&&s->childGesture){
+                POINT pt{GET_X_LPARAM(l),GET_Y_LPARAM(l)};ClientToScreen(hwnd,&pt);
+                const auto dx=pt.x-s->childStart.x,dy=pt.y-s->childStart.y;RECT r=s->childOrigin;
+                if(s->childGesture==16)OffsetRect(&r,dx,dy);else{
+                    const long minw=MulDiv(s->limits.minWidth,s->dpi,96),maxw=MulDiv(s->limits.maxWidth,s->dpi,96);
+                    const long minh=MulDiv(s->limits.minHeight,s->dpi,96),maxh=MulDiv(s->limits.maxHeight,s->dpi,96);
+                    if(s->childGesture&1)r.left=std::clamp(r.left+dx,r.right-maxw,r.right-minw);
+                    if(s->childGesture&2)r.right=std::clamp(r.right+dx,r.left+minw,r.left+maxw);
+                    if(s->childGesture&4)r.top=std::clamp(r.top+dy,r.bottom-maxh,r.bottom-minh);
+                    if(s->childGesture&8)r.bottom=std::clamp(r.bottom+dy,r.top+minh,r.top+maxh);
+                }
+                                if(s->childGesture==16)s->snap.Move(r);
+                else{
+                    const auto g=s->childGesture;
+                    const WPARAM edge=g==1?WMSZ_LEFT:g==2?WMSZ_RIGHT:g==4?WMSZ_TOP:g==8?WMSZ_BOTTOM:
+                        g==5?WMSZ_TOPLEFT:g==6?WMSZ_TOPRIGHT:g==9?WMSZ_BOTTOMLEFT:WMSZ_BOTTOMRIGHT;
+                    s->snap.Resize(r,edge);
+                }
+                if(s->Mounted()?s->PlaceMounted(r):SetWindowPos(hwnd,nullptr,r.left,r.top,r.right-r.left,r.bottom-r.top,SWP_NOACTIVATE|SWP_NOZORDER))s->Paint();
+                return 0;
+            }
+            if(message==WM_LBUTTONUP&&s->childGesture){
+                s->childGesture=0;s->interacting=false;
+                s->snap.Clear(!s->resizing);if(s->snap.Edges())SetTimer(hwnd,SnapTimer,260,nullptr);
+                if(GetCapture()==hwnd)ReleaseCapture();
+                s->Action(WidgetAction::Bounds);s->Paint();return 0;
+            }
+            if((message==WM_CAPTURECHANGED||message==WM_CANCELMODE)&&s->childGesture){s->childGesture=0;s->interacting=false;s->ClearSnapGuides();s->Paint();return 0;}
         }
         switch(message){
             case WM_ERASEBKGND:return 1;
             case WM_PAINT:{PAINTSTRUCT paint{};BeginPaint(hwnd,&paint);EndPaint(hwnd,&paint);return 0;}
             case WM_PRINTCLIENT:{
+                if(s->bitmap.pixels.empty()&&GetPropW(hwnd,L"AyuIdleRasterTrimmed"))s->Paint();
                 if(!s->bitmap.pixels.empty()){
                     const auto& frame=s->bitmap;BITMAPINFO info{};info.bmiHeader.biSize=sizeof(BITMAPINFOHEADER);
                     info.bmiHeader.biWidth=static_cast<LONG>(frame.width);info.bmiHeader.biHeight=-static_cast<LONG>(frame.height);
@@ -479,7 +754,8 @@ struct NativeWidgetWindow::State {
             }
             case WM_DPICHANGED:{
                 s->dpi=HIWORD(w);s->hitDirty=true;const auto* rect=reinterpret_cast<RECT*>(l);
-                if(s->interacting||s->configuring)
+                if(s->Mounted())s->WorkAreaChanged();
+                else if(s->interacting||s->configuring)
                     SetWindowPos(hwnd,nullptr,rect->left,rect->top,rect->right-rect->left,rect->bottom-rect->top,SWP_NOZORDER|SWP_NOACTIVATE);
                 else s->WorkAreaChanged();
                 if(s->moveAnchored){
@@ -504,14 +780,17 @@ struct NativeWidgetWindow::State {
             case NativeWidgetWindow::UpdateMessage:if(!s->stopping&&s->ports.update)s->ports.update();return 0;
             case WM_CLOSE:s->Action(WidgetAction::Close);return 0;
             case WM_DROPFILES:DragFinish(reinterpret_cast<HDROP>(w));return 0;
-            case WM_NCDESTROY:s->snap.Clear();RemovePropW(hwnd,lume::window_ids::DesktopWidgetProp);RemovePropW(hwnd,lume::window_ids::DesktopBottomProp);
+            case WM_NCDESTROY:widget_layers::Remove(hwnd);s->snap.Clear();RemovePropW(hwnd,L"AyuLegacyVisualEligible");RemovePropW(hwnd,lume::window_ids::DesktopWidgetProp);RemovePropW(hwnd,lume::window_ids::DesktopBottomProp);
                 RemovePropW(hwnd,lume::window_ids::DesktopShelfProp);RemovePropW(hwnd,lume::window_ids::FileDropProp);RemovePropW(hwnd,widget_snap::Capability);RemovePropW(hwnd,widget_snap::ActiveEdges);
                 SetWindowLongPtrW(hwnd,GWLP_USERDATA,0);if(s->window==hwnd)s->window=nullptr;break;
         }
         return DefWindowProcW(hwnd,message,w,l);
     }
     HINSTANCE instance;std::wstring title;widget::Limits limits;WidgetWindowPorts ports;widget::Preferences prefs;
-    HWND window=nullptr;unsigned dpi=96;std::unique_ptr<WidgetCanvas> canvas;WidgetBitmap bitmap;WidgetMaterialRuntime material;
+    float presentedScale=1.f,presentedCenterX=0,presentedCenterY=0;bool visualResizeHover=false;LPARAM bodyPressLogical=0,bodyPressRaw=0;
+    HWND mountedParent=nullptr;bool idleRasterArmed=false;ULONGLONG lastRasterPaint=0;bool bodyDragPending=false;unsigned childGesture=0;POINT childStart{};RECT childOrigin{}; HWND window=nullptr;unsigned dpi=96;std::unique_ptr<WidgetCanvas> canvas;WidgetBitmap bitmap;WidgetMaterialRuntime material;
+    bool selectionHot=false,selectionNonClient=false,hoverRedrawPending=false;
+    hover_card::Motion hoverMotion;
     WidgetSnapController snap;unsigned remoteEdges=0;HWND remoteSource=nullptr;
     RECT moveOrigin{};POINT moveCursor{};bool moveAnchored=false,interacting=false;
     LayeredSurface surface;
@@ -532,6 +811,10 @@ bool NativeWidgetWindow::ContentVisible()const{return state_->ContentVisible();}
 void NativeWidgetWindow::SetGlassScope(uint32_t scope){
     if(state_->ports.glassScope==scope)return;
     state_->ports.glassScope=scope;
+    if(state_->window&&!state_->ports.bottom&&!state_->ports.hitShape&&(!state_->ports.shelf||state_->ports.adjustableOrganizer)){
+        widget_layers::SetScope(state_->window,scope);
+        widget_layers::SetOrganizerRoot(state_->window,!state_->Mounted()&&state_->ports.shelf&&state_->ports.adjustableOrganizer);
+    }
     if(state_->window&&!state_->stopping)state_->Paint();
 }
 bool NativeWidgetWindow::PlacementFailed()const{return state_->placementFailed;}
@@ -541,3 +824,6 @@ std::optional<RECT> NativeWidgetWindow::PlacementFor(const widget::Preferences& 
 widget::Preferences NativeWidgetWindow::PreferredBounds()const{return state_->prefs;}
 WidgetMaterialState NativeWidgetWindow::MaterialState()const{return state_->material.State();}
 }
+
+
+

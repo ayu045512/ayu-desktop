@@ -84,6 +84,11 @@ target_compile_definitions(lume-moments-session PRIVATE UNICODE _UNICODE WIN32_L
 target_link_libraries(lume-moments-session PUBLIC lume-moments-player lume-platform-windows PRIVATE shell32 ole32)
 lume_enable_native_warnings(lume-moments-session)
 
+add_library(lume-canvas-widgets STATIC apps/shell/canvas_widgets.cpp apps/shell/canvas_ring.cpp apps/shell/canvas_system.cpp apps/shell/canvas_steam.cpp apps/shell/canvas_container.cpp apps/shell/online_game_cover.cpp)
+target_include_directories(lume-canvas-widgets PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
+target_compile_definitions(lume-canvas-widgets PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX _WIN32_WINNT=0x0A00 WINVER=0x0A00)
+target_link_libraries(lume-canvas-widgets PUBLIC lume-organizer-view lume-widget-window lume-platform-windows PRIVATE shell32 ole32 advapi32 uuid wlanapi bthprops dxva2 iphlpapi windowscodecs version winhttp shlwapi)
+lume_enable_native_warnings(lume-canvas-widgets)
 add_library(lume-countdown-session STATIC apps/shell/countdown_session.cpp)
 target_include_directories(lume-countdown-session PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_compile_definitions(lume-countdown-session PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX _WIN32_WINNT=0x0A00 WINVER=0x0A00)
@@ -164,7 +169,7 @@ target_compile_definitions(lume-today-todo-session PRIVATE UNICODE _UNICODE WIN3
 target_link_libraries(lume-today-todo-session PUBLIC lume-native-calendar lume-widget-window lume-platform-windows)
 lume_enable_native_warnings(lume-today-todo-session)
 
-add_library(lume-desktop-application STATIC apps/shell/desktop_application.cpp apps/shell/glass_settings_session.cpp apps/shell/diagnostic_operations.cpp apps/shell/island_adapter.cpp apps/shell/music_session.cpp apps/shell/music_background_session.cpp platform/windows/application_tray.cpp
+add_library(lume-desktop-application STATIC apps/shell/desktop_application.cpp apps/shell/glass_settings_session.cpp apps/shell/canvas_renderer_client.cpp apps/shell/canvas_widgets_controller.cpp apps/shell/legacy_visual_client.cpp apps/shell/diagnostic_operations.cpp apps/shell/island_adapter.cpp apps/shell/music_session.cpp apps/shell/music_background_session.cpp platform/windows/application_tray.cpp
   platform/windows/shell_activation.cpp platform/windows/music_system_fonts.cpp apps/shell/music_font_asset_session.cpp)
 
 add_library(lume-desktop-service-lifecycle STATIC apps/shell/desktop_service_lifecycle.cpp)
@@ -219,6 +224,6 @@ target_link_libraries(lume-desktop-application PUBLIC lume-radial-session lume-d
 target_link_libraries(lume-desktop-application PUBLIC lume-dynamic-island)
 target_link_libraries(lume-desktop-application PRIVATE lume-material-permission-session)
 target_link_libraries(lume-desktop-application PRIVATE lume-diagnostic-job-session lume-island-media-adapter)
-target_link_libraries(lume-desktop-application PRIVATE lume-desktop-service-lifecycle)
+target_link_libraries(lume-desktop-application PRIVATE lume-desktop-service-lifecycle lume-canvas-widgets)
 target_link_libraries(lume-desktop-application PRIVATE lume-music-library-coordinator)
 target_link_libraries(lume-desktop-application PUBLIC lume-music-library lume-music-desktop-session lume-notes-session)

@@ -1,6 +1,7 @@
 #include "platform/windows/edition.h"
 #include "platform/windows/calendar/native_calendar_window.h"
 #include "platform/windows/material/acrylic_foreground.h"
+#include "platform/windows/material/selection_outline.h"
 #include "platform/windows/widget_ui/widget_corner.h"
 #include "platform/windows/lume_window_ids.h"
 #include "platform/windows/widget_ui/StdAfx.h"
@@ -21,19 +22,24 @@ constexpr UINT_PTR kMidnightTimer=1,kHighlightTimer=2,kRemoteHighlightTimer=3,kA
 // Redraws the theme that shows how much of today is left.
 constexpr UINT_PTR kRemainingTimer=5;
 constexpr UINT kInitialBounds=WM_APP+0x581,kDpiRefresh=WM_APP+0x582;
+bool CalendarHoverAllowed(calendar::Material material){
+    return material==calendar::Material::None||material==calendar::Material::Solid||material==calendar::Material::Acrylic||
+        edition::DrawnGlass(material==calendar::Material::FrostedGlass);
+}
 calendar::Date Today() {SYSTEMTIME t{};GetLocalTime(&t);return {t.wYear,t.wMonth,t.wDay};}
 void DesktopLevel(HWND w) {desktop_level::Place(w,true);}
 CalendarRect BoundsRect(RECT r) {return {static_cast<float>(r.left),static_cast<float>(r.top),static_cast<float>(r.right-r.left),static_cast<float>(r.bottom-r.top)};}
 struct Neighbors {HWND own;std::vector<CalendarRect> values;std::vector<HWND> handles;};
 BOOL CALLBACK CollectNeighbor(HWND w,LPARAM data) {
     auto& out=*reinterpret_cast<Neighbors*>(data);DWORD pid=0;GetWindowThreadProcessId(w,&pid);
-    if(w==out.own||pid!=GetCurrentProcessId()||!IsWindowVisible(w))return TRUE;
+    if(w==out.own||!widget_snap::OwnOrPeer(w)||!IsWindowVisible(w)||IsIconic(w))return TRUE;
+    if(pid!=GetCurrentProcessId()&&!widget_snap::Compatible(w))return TRUE;
     wchar_t cls[96]{};GetClassNameW(w,cls,96);const std::wstring name(cls);
     // Generic widget identity only: no clock implementation dependency.
     if(!lume::window_ids::HasDesktopClassPrefix(name.c_str())&&!GetPropW(w,lume::window_ids::DesktopWidgetProp))return TRUE;
     RECT r{};if(GetWindowRect(w,&r)){out.values.push_back(BoundsRect(r));out.handles.push_back(w);}return TRUE;
 }
-Neighbors NeighborsOf(HWND w) {Neighbors out{w,{},{}};EnumWindows(CollectNeighbor,reinterpret_cast<LPARAM>(&out));return out;}
+Neighbors NeighborsOf(HWND w) {Neighbors out{w,{},{}};widget_snap::Enumerate(CollectNeighbor,reinterpret_cast<LPARAM>(&out));return out;}
 CalendarRect WorkArea(HWND w) {MONITORINFO i{};i.cbSize=sizeof(i);GetMonitorInfoW(MonitorFromWindow(w,MONITOR_DEFAULTTONEAREST),&i);return BoundsRect(i.rcWork);}
 unsigned EdgeForSizing(WPARAM edge) {
     switch(edge) {case WMSZ_LEFT:return CalendarEdgeLeft;case WMSZ_RIGHT:return CalendarEdgeRight;case WMSZ_TOP:return CalendarEdgeTop;
@@ -51,14 +57,14 @@ void NativeCalendarWindow::SetWeather(CalendarWeather weather) {
 bool NativeCalendarWindow::Configure(const calendar::Preferences& prefs,bool preservePosition,bool explicitBounds) {
     if(!calendar::ValidPreferences(prefs))return false;
     const auto old=preferences_;const auto priorBounds=confirmedBounds_;const bool themeChanged=old.theme!=prefs.theme;
-    preferences_=prefs;model_.SetTheme(prefs.theme);
+    preferences_=prefs;if(window_)hoverMotion_.ConfigureScope(window_,CalendarHoverAllowed(preferences_.MaterialChoice()),glassScope_);model_.SetTheme(prefs.theme);
     if(themeChanged){islandWheelDelta_=0;view_.focus=-1;view_.hover=-1;}
     if(!AgendaPane()){view_.agendaOpen=false;view_.agendaFocus=-1;}
     if(window_) {
         applying_=true;picker_.Close();CancelTodoEditor();
         const auto* geometry=!themeChanged&&!explicitBounds&&!preservePosition&&priorBounds?&*priorBounds:nullptr;
         const bool ok=ApplyBounds((themeChanged&&!preservePosition)||(!geometry&&!prefs.Active()->hasPosition),geometry)&&Paint();applying_=false;
-        if(!ok){preferences_=old;model_.SetTheme(old.theme);ApplyBounds(false,priorBounds?&*priorBounds:nullptr);Paint();return false;}
+        if(!ok){preferences_=old;hoverMotion_.ConfigureScope(window_,CalendarHoverAllowed(preferences_.MaterialChoice()),glassScope_);model_.SetTheme(old.theme);ApplyBounds(false,priorBounds?&*priorBounds:nullptr);Paint();return false;}
         if(explicitBounds||preservePosition){dpiPending_=false;MSG refresh{};while(PeekMessageW(&refresh,window_,kDpiRefresh,kDpiRefresh,PM_REMOVE)) {}}
         confirmedBounds_=CurrentBounds();
         // Each theme can save its own initial bounds.
@@ -83,7 +89,8 @@ bool NativeCalendarWindow::Start(bool preservePosition) {
     window_=CreateWindowExW(WS_EX_LAYERED|WS_EX_TOOLWINDOW,kClass,L"ayu Calendar",WS_POPUP,profile.x,profile.y,1,1,nullptr,nullptr,instance_,this);
     if(!window_){renderer_.reset();return false;}
     if(!window_layer::Register(window_,window_layer::Kind::Desktop)){Stop();return false;}
-    SetPropW(window_,lume::window_ids::DesktopWidgetProp,reinterpret_cast<HANDLE>(1));SetPropW(window_,widget_snap::Capability,reinterpret_cast<HANDLE>(1));dpi_=GetDpiForWindow(window_);if(!dpi_)dpi_=96;
+    SetPropW(window_,lume::window_ids::DesktopWidgetProp,reinterpret_cast<HANDLE>(1));widget_layers::SetScope(window_,glassScope_);SetPropW(window_,widget_snap::Capability,reinterpret_cast<HANDLE>(1));dpi_=GetDpiForWindow(window_);if(!dpi_)dpi_=96;
+    hoverMotion_.ConfigureScope(window_,CalendarHoverAllowed(preferences_.MaterialChoice()),glassScope_);hoverMotion_.Reset(window_);
     if(!ApplyBounds(!preservePosition)||!Paint()){Stop();return false;}
     confirmedBounds_=CurrentBounds();
     DesktopLevel(window_);ArmMidnightTimer();
@@ -93,7 +100,7 @@ bool NativeCalendarWindow::Start(bool preservePosition) {
 }
 void NativeCalendarWindow::Stop() {
     pendingTodoId_.clear();
-    stopping_=true;ClearSnap();picker_.Close();CancelTodoEditor();dayTooltip_.Stop();
+    stopping_=true;hoverMotion_.Reset(window_);hoverRedrawPending_=false;ClearSnap();picker_.Close();CancelTodoEditor();dayTooltip_.Stop();
     material_.Detach();
     if(window_)KillTimer(window_,kAgendaTimer);
     if(window_) {const auto old=window_;KillTimer(old,kMidnightTimer);KillTimer(old,kHighlightTimer);dragging_=false;sizing_=false;if(GetCapture()==old)ReleaseCapture();DestroyWindow(old);window_=nullptr;}
@@ -139,13 +146,15 @@ bool NativeCalendarWindow::ApplyBounds(bool clamp,const calendar::Profile* bound
     return true;
 }
 bool NativeCalendarWindow::Paint() {
+    hoverMotion_.SyncScope(window_,CalendarHoverAllowed(preferences_.MaterialChoice()),glassScope_);
     if(!window_||!renderer_||stopping_)return false;
     if(preferences_.theme!=calendar::Theme::Todo&&view_.agendaFocus<0&&view_.focus>=45&&
         !(preferences_.theme==calendar::Theme::Island&&view_.focus==CalendarIslandTodayFocus))view_.focus=1;
     auto renderPrefs=preferences_;const auto bounds=CurrentBounds();renderPrefs.Active()->width=std::clamp(bounds.width,calendar::MinimumWidth(preferences_.theme),calendar::kMaximumWidth);renderPrefs.Active()->height=std::clamp(bounds.height,calendar::kMinimumHeight,calendar::kMaximumHeight);
     if(view_.cellScrollMonth!=model_.BrowseAnchor()){view_.cellScroll={};view_.cellScrollMonth=model_.BrowseAnchor();}
     view_.pickerVisible=picker_.IsOpen();auto renderState=view_;renderState.alignedEdges|=remoteEdges_;renderState.glassScope=glassScope_;
-    renderState.weather=weather_;
+    renderState.weather=weather_;renderState.selectionHot=view_.selectionHot||dragging_||sizing_;
+    renderState.presentation=dragging_||sizing_||menuOpen_||picker_.IsOpen()?1.f:hoverMotion_.Scale();
     const auto originalMaterial=preferences_.MaterialChoice();
     edition::Pane(window_,originalMaterial==calendar::Material::Acrylic,originalMaterial==calendar::Material::FrostedGlass);
     if(edition::DrawnGlass(originalMaterial==calendar::Material::FrostedGlass)&&(originalMaterial==calendar::Material::LiquidGlass||originalMaterial==calendar::Material::FrostedGlass))renderPrefs.ActiveAppearance().material=calendar::Material::Acrylic;
@@ -160,7 +169,7 @@ bool NativeCalendarWindow::Paint() {
     if(acrylic){
         if(!acrylicCanvas_)acrylicCanvas_=std::make_unique<WidgetCanvas>();
         BlendAcrylicBehind(*acrylicCanvas_,acrylicBackground_,bitmap_.pixels,bitmap_.width,bitmap_.height,
-            dpi_,window_,glassScope_,layout_.cornerRadius);
+            dpi_,window_,glassScope_,layout_.cornerRadius,nullptr,renderState.presentation);
     }else if(acrylicCanvas_){
         ForgetAcrylicWindow(window_);
         acrylicCanvas_.reset();
@@ -171,12 +180,18 @@ bool NativeCalendarWindow::Paint() {
         view_.agendaFocus=agenda_.rows.empty()?-1:static_cast<int>(agenda_.rows.size())*3-1;
         if(agenda_.rows.empty())view_.focus=46;
     }
+    bool ok=false;
+    if(legacyVisualSink&&legacyVisualSink->Eligible(window_)){
+        ok=legacySurface_.Present(window_,bitmap_);
+    }else{
+    legacySurface_.Release();
     BITMAPINFO info{};info.bmiHeader.biSize=sizeof(BITMAPINFOHEADER);info.bmiHeader.biWidth=static_cast<LONG>(bitmap_.width);info.bmiHeader.biHeight=-static_cast<LONG>(bitmap_.height);info.bmiHeader.biPlanes=1;info.bmiHeader.biBitCount=32;
-    HDC screen=GetDC(nullptr),memory=CreateCompatibleDC(screen);void* pixels=nullptr;HBITMAP dib=CreateDIBSection(screen,&info,DIB_RGB_COLORS,&pixels,nullptr,0);bool ok=false;
+    HDC screen=GetDC(nullptr),memory=CreateCompatibleDC(screen);void* pixels=nullptr;HBITMAP dib=CreateDIBSection(screen,&info,DIB_RGB_COLORS,&pixels,nullptr,0);
     if(memory&&dib&&pixels) {std::memcpy(pixels,bitmap_.pixels.data(),bitmap_.pixels.size()*4);auto old=SelectObject(memory,dib);POINT source{};SIZE size{static_cast<LONG>(bitmap_.width),static_cast<LONG>(bitmap_.height)};BLENDFUNCTION blend{AC_SRC_OVER,0,255,AC_SRC_ALPHA};ok=UpdateLayeredWindow(window_,screen,nullptr,&size,memory,&source,0,&blend,ULW_ALPHA)!=FALSE;SelectObject(memory,old);}
     if(dib)DeleteObject(dib);
     if(memory)DeleteDC(memory);
     if(screen)ReleaseDC(nullptr,screen);
+    }
     if(ok){
         UpdateMaterial();
         if(dayTooltip_.Attach(window_))dayTooltip_.Update(model_,layout_,dpi_,view_.pickerVisible);
@@ -402,6 +417,32 @@ LRESULT CALLBACK NativeCalendarWindow::WindowProc(HWND w,UINT message,WPARAM wp,
     if(message==WM_NCDESTROY){desktop_level::Forget(w);ForgetAcrylicWindow(w);}
     if(message==widget_corner::Message()){if(IsWindowVisible(w))self->Paint();return 0;}
     if(message==desktop_level::Message()){if(IsWindowVisible(w))desktop_level::Place(w,false);return 0;}
+    if(message==hover_card::RedrawMessage()){
+        if(self->hoverRedrawPending_&&!self->stopping_&&window_layer::ContentVisible(w))self->Paint();
+        return 0;
+    }
+    if(message==WM_WINDOWPOSCHANGED||message==window_layer::ContentVisibilityMessage()){
+        if(!window_layer::ContentVisible(w)||self->stopping_){
+            if(self->hoverMotion_.Reset(w))self->hoverRedrawPending_=true;
+            self->view_.selectionHot=false;
+        }else if(self->hoverRedrawPending_)PostMessageW(w,hover_card::RedrawMessage(),0,0);
+        if(message==window_layer::ContentVisibilityMessage())return 0;
+    }
+    if(message==WM_SETTINGCHANGE&&self->hoverMotion_.ConfigureScope(w,CalendarHoverAllowed(self->preferences_.MaterialChoice()),self->glassScope_)&&
+        !self->stopping_&&window_layer::ContentVisible(w))self->Paint();
+    if(!self->stopping_&&window_layer::ContentVisible(w)){
+        if(message==WM_MOUSEMOVE&&!self->view_.selectionHot){
+            self->view_.selectionHot=true;
+            const bool immediate=self->hoverMotion_.Aim(w,true);
+            if(immediate||selection_outline::Get().mode!=selection_outline::Mode::Off)self->Paint();
+        }else if(message==WM_MOUSELEAVE&&self->view_.selectionHot){
+            self->view_.selectionHot=false;self->hoverMotion_.Aim(w,false);
+        }else if(message==WM_LBUTTONDOWN||message==WM_LBUTTONDBLCLK||message==WM_CONTEXTMENU||message==WM_ENTERSIZEMOVE){
+            if(self->hoverMotion_.Aim(w,true,true))self->Paint();
+        }else if(message==WM_LBUTTONUP||message==WM_CAPTURECHANGED||message==WM_EXITSIZEMOVE){
+            if(self->hoverMotion_.Aim(w,self->view_.selectionHot))self->Paint();
+        }
+    }
     switch(message) {
     case LumeMaterialStatusChangedMessage:{self->Paint();const auto callback=self->onMaterialChanged_;if(callback)callback();return 0;}
     case edition::Refresh:self->Paint();return 0;
@@ -447,6 +488,10 @@ LRESULT CALLBACK NativeCalendarWindow::WindowProc(HWND w,UINT message,WPARAM wp,
     case kInitialBounds:{self->initialPending_=false;const std::size_t index=calendar::ThemeProfileIndex(self->preferences_.theme);if(!self->preferences_.Active()->hasPosition&&!self->initialSubmitted_[index]){self->initialSubmitted_[index]=true;self->CommitBounds(true);}return 0;}
     case kOpenTodo:self->OpenRequestedTodo();return 0;
     case WM_TIMER:
+        if(wp==hover_card::Timer){
+            if(!window_layer::ContentVisible(w)||self->stopping_){if(self->hoverMotion_.Reset(w))self->hoverRedrawPending_=true;return 0;}
+            if(self->hoverMotion_.Step(w))self->Paint();return 0;
+        }
         if(wp==kMidnightTimer){KillTimer(w,kMidnightTimer);self->RefreshToday();}
         if(wp==kRemainingTimer&&self->preferences_.theme==calendar::Theme::Remaining&&IsWindowVisible(w))self->Paint();
         if(wp==kHighlightTimer){KillTimer(w,kHighlightTimer);self->view_.alignedEdges=0;self->ClearSnap();self->Paint();}
@@ -548,7 +593,7 @@ LRESULT CALLBACK NativeCalendarWindow::WindowProc(HWND w,UINT message,WPARAM wp,
             if(hover!=self->view_.hover){self->view_.hover=hover;self->Paint();}
             TRACKMOUSEEVENT track{sizeof(TRACKMOUSEEVENT),TME_LEAVE,w,0};TrackMouseEvent(&track);
         }return 0;
-    case WM_MOUSELEAVE:self->view_.hover=-1;self->view_.pressedNavigation=-1;self->Paint();return 0;
+    case WM_MOUSELEAVE:self->view_.selectionHot=false;self->view_.hover=-1;self->view_.pressedNavigation=-1;self->Paint();return 0;
     case WM_LBUTTONUP:
         self->view_.pressedNavigation=-1;
         self->UpdateMaterial();
@@ -615,10 +660,11 @@ LRESULT CALLBACK NativeCalendarWindow::WindowProc(HWND w,UINT message,WPARAM wp,
     case WM_CONTEXTMENU:{POINT p{GET_X_LPARAM(lp),GET_Y_LPARAM(lp)};if(p.x==-1&&p.y==-1)GetCursorPos(&p);self->ShowMenu(p);return 0;}
     case WM_CLOSE:self->Dispatch({calendar::ActionType::Enable,0});return 0;
     case WM_NCDESTROY:
+        self->legacySurface_.Release();
         self->dayTooltip_.Stop();
         self->material_.Detach();
         KillTimer(w,kMidnightTimer);KillTimer(w,kHighlightTimer);KillTimer(w,kRemoteHighlightTimer);KillTimer(w,kAgendaTimer);self->CancelTodoEditor();
-        self->ClearSnap();RemovePropW(w,lume::window_ids::DesktopWidgetProp);RemovePropW(w,widget_snap::Capability);RemovePropW(w,widget_snap::ActiveEdges);
+        self->ClearSnap();RemovePropW(w,lume::window_ids::DesktopWidgetProp);widget_layers::Remove(w);RemovePropW(w,widget_snap::Capability);RemovePropW(w,widget_snap::ActiveEdges);
         SetWindowLongPtrW(w,GWLP_USERDATA,0);self->window_=nullptr;self->picker_.Close();self->acrylicCanvas_.reset();self->acrylicBackground_={};self->renderer_.reset();self->bitmap_={};self->todos_.Update({});self->agenda_={};
         self->dragging_=false;self->sizing_=false;self->view_={};self->snap_={};self->confirmedBounds_.reset();self->interactionBounds_.reset();self->islandWheelDelta_=0;self->remoteEdges_=0;self->remoteSource_=nullptr;break;
     default:break;
@@ -626,3 +672,6 @@ LRESULT CALLBACK NativeCalendarWindow::WindowProc(HWND w,UINT message,WPARAM wp,
     return DefWindowProcW(w,message,wp,lp);
 }
 } // namespace lume::platform::windows
+
+
+
