@@ -191,7 +191,7 @@ test('both catalogs and search contain one settings entry per visible component'
   assert.deepEqual(current.history,[]);
   for(const language of ['zh-CN','zh-TW','en']){
     const guide=usageGuideMarkup(language);
-    assert.equal((guide.match(/<details /g)||[]).length,6);
+    assert.equal((guide.match(/<details /g)||[]).length,8);
     assert.match(guide,/\.ayu-history/);
     assert.doesNotMatch(guide,/<button|<script|https?:/);
   }
@@ -301,7 +301,7 @@ test('actual manager: tabs, all settings links, return, independent switch and a
         await page.locator('button[data-settings-section="guide"]').click();
         const guide=page.locator('[data-settings-panel="guide"]');
         await guide.waitFor();
-        assert.equal(await guide.locator('details').count(),6);
+        assert.equal(await guide.locator('details').count(),8);
         await guide.locator('details').nth(2).locator('summary').click();
         assert.equal(await guide.locator('details').nth(2).evaluate(x=>x.open),true);
         assert.equal(await guide.evaluate(x=>x.scrollWidth<=x.clientWidth+1),true);
