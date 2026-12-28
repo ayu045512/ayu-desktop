@@ -38,8 +38,6 @@ const taskbarErrors = ["","load","save","busy","unsupported","missing-payload","
   "discover","read-appearance","apply-appearance","read-auto-hide","apply-auto-hide","core-start",
   "core-exited","core-stop","cancelled","recovery","watch","system-effects-disabled","runtime","read-visibility","apply-visibility","framework-install","core-access-denied",
   "core-restart-required","core-attach-timeout","core-effect-unconfirmed","core-failure"];
-const minimizeErrors = ["","save","rollback","invalid-settings","missing-host","already-running","ipc",
-  "host-start","hook-install","stop-timeout","host-exited","unsupported-architecture","runtime"];
 const integerIn = (value,min,max) => Number.isSafeInteger(value) && value>=min && value<=max;
 const hexColor = value => typeof value === "string" && /^#[0-9a-f]{6}$/.test(value);
 // Which widget of its kind a state describes, and how many are on the desktop.
@@ -419,7 +417,7 @@ export function validHostMessage(m) {
     : m.page==='radial'?exactKeys(m,['version','type','page'],['section'])&&
       (!Object.hasOwn(m,'section')||m.section==='shortcut')
     : m.page==="music"&&m.section==="desktop"?exactKeys(m,["version","type","page","section"])
-    : exactKeys(m,["version","type","page"]) && ["clock","calendar","performance","pomodoro","countdown","moments","spectrum","almanac","todayTodo","weather","organizer","icons","taskbar","minimize","music","dock","canvasRing","canvasSystem","canvasSteam","canvasGameCover","canvasContainer"].includes(m.page);
+    : exactKeys(m,["version","type","page"]) && ["clock","calendar","performance","pomodoro","countdown","moments","spectrum","almanac","todayTodo","weather","organizer","icons","taskbar","music","dock","canvasRing","canvasSystem","canvasSteam","canvasGameCover","canvasContainer"].includes(m.page);
   if(m.type==='taskbar-state') {
     return exactKeys(m,['version','type','enabled','running','transparentTaskbar','autoHideTaskbar','hideBehavior',
       'applying','pendingRecovery','taskbars','mode','error','loadStatus','revision'],
@@ -436,20 +434,6 @@ export function validHostMessage(m) {
       integerIn(m.taskbars,0,32) && integerIn(m.revision,0,Number.MAX_SAFE_INTEGER) &&
       ['unavailable','classic','windows11-x64','windows11-arm64'].includes(m.mode) &&
       ['fresh','loaded','failed'].includes(m.loadStatus) && taskbarErrors.includes(m.error);
-  }
-  if(m.type==='minimize-state') {
-    return exactKeys(m,['version','type','enabled','running','durationMs','restore','launch','multiMonitor',
-      'unhideTaskbar','unhideDurationMs','engine','x64','x86','hosts','hooks','workers','entries','pendingCleanup','loadStatus',
-      'error','systemError','result','saved']) &&
-      ['enabled','running','restore','launch','multiMonitor','unhideTaskbar','x64','x86','saved'].every(key=>typeof m[key]==='boolean') &&
-      integerIn(m.durationMs,50,2000) && integerIn(m.unhideDurationMs,0,5000) &&
-      ['modern','classic'].includes(m.engine) && integerIn(m.hosts,0,2) && integerIn(m.hooks,0,4) &&
-      integerIn(m.workers,0,0xffffffff) && integerIn(m.entries,0,0xffffffff) &&
-      integerIn(m.pendingCleanup,0,0xffffffff) && integerIn(m.systemError,0,0xffffffff) &&
-      m.hosts===Number(m.x64)+Number(m.x86) && (!m.running || (m.hosts>0 && m.hooks===m.hosts*2)) &&
-      ['fresh','loaded','recovered','failed'].includes(m.loadStatus) &&
-      minimizeErrors.includes(m.error) && ['snapshot','applied'].includes(m.result) &&
-      (!m.saved || (m.result==='applied' && m.loadStatus==='loaded' && m.error==='' && m.enabled===m.running));
   }
   if(m.type==='icons-state') {
     return exactKeys(m,['version','type','enabled','running','enableAutoHide','autoHideDelay','showIconsOnAnyInput',
@@ -481,7 +465,7 @@ export function validHostMessage(m) {
       (Object.hasOwn(m,"showNames")&&typeof m.showNames!=="boolean"))return false;
     const title=value=>typeof value==="string"&&value.length>0&&[...value].length<=organizerMaxTitleLength;
     const collapsed=m.mode==="collapsed";
-    if(!validWidgetState(m,collapsed?44:216,120,["","runtime","save","rollback","editor","open","invalid","target","recycle","limit","archive"],1200,720) ||
+    if(!validWidgetState(m,collapsed?44:216,120,["","runtime","save","rollback","editor","open","invalid","target","recycle","limit","archive","restore","restore-in-use","auto-archive"],1200,720) ||
       (collapsed && (m.width!==260 || m.height!==44)) || !title(m.title) ||
       !integerIn(m.count,0,Number.MAX_SAFE_INTEGER) || !["expanded","collapsed"].includes(m.mode) || !["icons","list"].includes(m.layout) ||
       !Array.isArray(m.collections) || m.collections.length<1 || m.collections.length>organizerMaxCollections)return false;
@@ -741,13 +725,12 @@ export function createBridge(webview = globalThis.window?.chrome?.webview) {
             (action==='material' && materials.includes(value)) ||
             (action==='shortcut' && validRadialShortcut(value)))))) ||
         (kind === 'dock' && ((parts.length===2 && action==='reset') ||
-          (parts.length===3 && ((['enabled','reflection','showRunning','runningPreview','animation','animateRestore','animateLaunch','animateClose','showStartMenu','launchpadEnabled','launchpadList','launchpadShowNames','systemTray','showNotificationArea','summonEnabled','summonCapture'].includes(action) && typeof value==='boolean') ||
+          (parts.length===3 && ((['enabled','reflection','showRunning','runningPreview','showStartMenu','launchpadEnabled','launchpadList','launchpadShowNames','systemTray','showNotificationArea','summonEnabled','summonCapture'].includes(action) && typeof value==='boolean') ||
             (action==='screen' && integerIn(value,0,64)) ||
             (action==='summonMode' && validDockSummonMode(value)) ||
             (action==='summonShortcut' && validDockSummonShortcut(value)) ||
             (['reflectionRatio','reflectionTransparency'].includes(action) && integerIn(value,0,100)) ||
             (action==='iconScale' && integerIn(value,50,120)) ||
-            (action==='animationDuration' && integerIn(value,50,2000)) ||
             (action==='launchpadScale' && integerIn(value,60,140)) ||
             (action==='launchpadIconScale' && integerIn(value,50,120)) ||
             (['launchpadSpacingX','launchpadSpacingY'].includes(action) && integerIn(value,0,24)) ||
@@ -761,11 +744,6 @@ export function createBridge(webview = globalThis.window?.chrome?.webview) {
         (kind === 'taskbar' && ((parts.length===2 && action==='reset') ||
           (parts.length===3 && ((['enabled','transparent','autoHide'].includes(action) && typeof value==='boolean') ||
             (action==='hideBehavior' && ['auto-hide','fully-hidden'].includes(value)))))) ||
-        (kind === 'minimize' && ((parts.length===2 && action==='reset') ||
-          (parts.length===3 && ((['enabled','restore','launch','multiMonitor','unhideTaskbar'].includes(action) && typeof value==='boolean') ||
-            (action==='durationMs' && integerIn(value,50,2000)) ||
-            (action==='unhideDurationMs' && integerIn(value,0,5000)) ||
-            (action==='engine' && ['modern','classic'].includes(value)))))) ||
         (kind === 'icons' && ((parts.length===2&&action==='reset') ||
           (parts.length===3 && ((['enabled','autoHide','restoreOnInput'].includes(action)&&typeof value==='boolean') ||
            (action==='delay'&&Number.isInteger(value)&&value>=3&&value<=60))))) ||

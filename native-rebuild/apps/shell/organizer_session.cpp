@@ -1,8 +1,10 @@
+#include "platform/windows/widget_ui/visual_frame_timer.h"
 #include "apps/shell/organizer_session.h"
 #include "apps/shell/canvas_folder_location.h"
 #include "platform/windows/organizer/desktop_archive.h"
 #include "core/organizer/organizer_restore_reference.h"
 #include "platform/windows/widget_ui/ui_font.h"
+#include "platform/windows/widget_ui/operation_warning_popup.h"
 #include "platform/windows/widget_ui/direct_write_text.h"
 #include "platform/windows/widget_ui/direct_write_edit.h"
 #include "platform/windows/local_settings_file_store.h"
@@ -22,6 +24,7 @@
 #include "platform/windows/widget_ui/desktop_level.h"
 #include "platform/windows/widget_ui/widget_placement.h"
 #include <shellapi.h>
+#include <tlhelp32.h>
 #include <commctrl.h>
 #include <shlobj.h>
 #include <objbase.h>
@@ -88,6 +91,27 @@ struct EditorDib {
 std::string PathKey(std::string_view text){return OrganizerPathKey(text);}
 std::wstring Wide(std::string_view text){return OrganizerWide(text);}
 bool ItemHit(OrganizerHit hit){return hit.kind==OrganizerHit::Kind::Item;}
+// Read-only diagnosis after a failed move; a running shortcut target is not a locked shortcut.
+bool RunningArchiveExecutable(const std::filesystem::path& file){
+    if(OrganizerPathKey(file.extension().u8string())!=".exe")return false;
+    const HANDLE snapshot=CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS,0);
+    if(snapshot==INVALID_HANDLE_VALUE)return false;
+    PROCESSENTRY32W entry{};entry.dwSize=sizeof(entry);
+    bool running=false;
+    if(Process32FirstW(snapshot,&entry))do{
+        if(_wcsicmp(entry.szExeFile,file.filename().c_str())!=0)continue;
+        const HANDLE process=OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION,FALSE,entry.th32ProcessID);
+        if(!process)continue;
+        wchar_t image[32768]{};DWORD length=ARRAYSIZE(image);
+        running=QueryFullProcessImageNameW(process,0,image,&length)&&archive::Same(file,std::filesystem::path(image));
+        CloseHandle(process);
+        if(running)break;
+    }while(Process32NextW(snapshot,&entry));
+    CloseHandle(snapshot);return running;
+}
+bool FileInUse(DWORD error){
+    return error==ERROR_SHARING_VIOLATION||error==ERROR_LOCK_VIOLATION||error==ERROR_USER_MAPPED_FILE;
+}
 bool SameHit(OrganizerHit a,OrganizerHit b){return a.kind==b.kind&&a.index==b.index;}
 bool SameShellParent(const std::vector<std::string>& paths){
     if(paths.size()<2)return true;
@@ -162,7 +186,7 @@ struct OrganizerSession::Impl {
         Entry(Impl& owner,std::string id):owner(owner),id(std::move(id)),window(owner.instance,L"阿虞 图标收纳",Limits,Shelf(WidgetWindowPorts{
             [this](WidgetCanvas& canvas,float w,float h){
                 if(const auto* c=Collection()){
-                    const auto now=GetTickCount64();
+                    const auto now=VisualAnimationMilliseconds();
                     const float dt=lastMotionTick?std::min(.05f,static_cast<float>(now-lastMotionTick)/1000):0.f;
                     lastMotionTick=now;
                     const auto layout=LayoutOrganizer(w,h,*c,view);
@@ -376,8 +400,8 @@ struct OrganizerSession::Impl {
                     ((pointer->y<r.y+30&&view.scroll>0)||(pointer->y>r.y+r.height-30&&view.scroll<layout.maxScroll));
             }
             const bool needed=view.folding||view.unfold<1.f||motion.Active()||scrolling||view.liftedTab.has_value();
-            if(needed&&!motionTimer)motionTimer=SetTimer(hwnd,MotionTimer,FoldAnimating()?USER_TIMER_MINIMUM:16,nullptr)!=0;
-            else if(!needed&&motionTimer){KillTimer(hwnd,MotionTimer);motionTimer=false;lastScrollTick=0;}
+            if(needed&&!motionTimer)motionTimer=motionFrames.Start(hwnd,MotionTimer,FoldAnimating()?USER_TIMER_MINIMUM:16);
+            else if(!needed&&motionTimer){motionFrames.Stop();motionTimer=false;lastScrollTick=0;}
         }
         void RefreshMotionSettings(){
             BOOL enabled=TRUE;
@@ -397,7 +421,7 @@ struct OrganizerSession::Impl {
                 if(folded)rect=window.PlacementFor(strip);
                 else if(view.folding)rect=foldedRect;
                 else{RECT live{};if(GetWindowRect(hwnd,&live))rect=live;}
-                if(rect&&foldFrom!=target)motionTimer=SetTimer(hwnd,MotionTimer,USER_TIMER_MINIMUM,nullptr)!=0;
+                if(rect&&foldFrom!=target)motionTimer=motionFrames.Start(hwnd,MotionTimer,USER_TIMER_MINIMUM);
                 if(rect&&foldFrom!=target&&motionTimer){
                     foldedRect=*rect;view.unfold=foldFrom;view.folding=folded;foldTick=0;foldElapsed=0.f;
                 }else{view.folding=false;view.unfold=1.f;}
@@ -619,7 +643,7 @@ struct OrganizerSession::Impl {
             stopping=true;StopPassiveExpand();dropTarget.Detach();dropWindow=nullptr;HideTabGhost();HideRemoveGhost();
             if(nameTip&&IsWindow(nameTip))DestroyWindow(nameTip);
             nameTip=nullptr;nameTipHit={};nameTipText.clear();
-            if(window.Handle()){KillTimer(window.Handle(),MotionTimer);KillTimer(window.Handle(),TabPressTimer);KillTimer(window.Handle(),DropHoverTimer);KillTimer(window.Handle(),ArchiveScanTimer);}
+            if(window.Handle()){motionFrames.Stop();KillTimer(window.Handle(),TabPressTimer);KillTimer(window.Handle(),DropHoverTimer);KillTimer(window.Handle(),ArchiveScanTimer);}
             PlanIconRetry(false);missingIcons=false;
             shownId.clear();wasFolded=false;
             motionTimer=false;motion.Reset();interaction.Clear();interaction.EndDrag();pointer.reset();marquee.reset();
@@ -1506,8 +1530,9 @@ struct OrganizerSession::Impl {
                 return 0;
             }
             if(message==WM_TIMER&&w==MotionTimer){
+                const auto frameDone=motionFrames.FinishFrame();
                 if(!motionTimer||owner.applying)return 0;
-                const auto now=GetTickCount64();
+                const auto now=VisualAnimationMilliseconds();
                 if(FoldAnimating()){
                     const float target=view.folding?0.f:1.f;
                     const float duration=UnfoldMilliseconds*std::sqrt(std::max(.01f,std::abs(target-foldFrom)));
@@ -1520,13 +1545,13 @@ struct OrganizerSession::Impl {
                     if(t>=1.f&&view.folding){
                         // Only now resize the real HWND to the compact strip.
                         view.folding=false;view.unfold=1.f;
-                        motionTimer=SetTimer(hwnd,MotionTimer,16,nullptr)!=0;
+                        motionTimer=motionFrames.Start(hwnd,MotionTimer,16);
                         if(!Configure()){owner.error="runtime";owner.Publish(true);}
                         return 0;
                     }
                     const float eased=(1.f-(1.f+8.f*t)*std::exp(-8.f*t))/(1.f-9.f*std::exp(-8.f));
                     view.unfold=t>=1.f?target:foldFrom+(target-foldFrom)*eased;
-                    if(t>=1.f)motionTimer=SetTimer(hwnd,MotionTimer,16,nullptr)!=0;
+                    if(t>=1.f)motionTimer=motionFrames.Start(hwnd,MotionTimer,16);
                 }
                 const float elapsed=lastScrollTick?std::min(.05f,static_cast<float>(now-lastScrollTick)/1000):.016f;
                 lastScrollTick=now;
@@ -1963,12 +1988,13 @@ struct OrganizerSession::Impl {
         std::optional<WidgetRect> marquee;std::vector<std::string> marqueeBase,dragOriginal;float marqueeStartScroll=0;
         bool reducedMotion=false,motionTimer=false,externalDrop=false;std::size_t externalCount=0;
         std::optional<RECT> configuredRect;
-        RECT foldedRect{};ULONGLONG foldTick=0;float foldFrom=0,foldElapsed=0;bool wasFolded=false;
+        RECT foldedRect{};double foldTick=0;float foldFrom=0,foldElapsed=0;bool wasFolded=false;
         bool dropExpanded=false,dropHoverPending=false;std::string dropHoverTarget;
         ULONGLONG dropHoverDue=0;
         float searchRestoreScroll=0;std::map<std::string,float> tabScrollPositions;
         std::map<std::string,unsigned> tabFilters;
-        ULONGLONG lastMotionTick=0,lastScrollTick=0;
+        double lastMotionTick=0,lastScrollTick=0;
+        VisualFrameTimer motionFrames;
         HWND editor=nullptr;UINT editorKind=0;WNDPROC editorProcedure=nullptr;HFONT font=nullptr;
         unsigned editorDpi=0;UINT editorCaretInterval=0;COLORREF editorMatte=0;
         HWND passiveForeground=nullptr;
@@ -2205,7 +2231,7 @@ struct OrganizerSession::Impl {
         if(!snapshot.complete){
             pendingExplicitArchive=false;
             if(const auto owner=std::exchange(pendingRearchive,nullptr))
-                if(IsWindow(owner))MessageBoxW(owner,L"无法读取完整桌面列表，请稍后重新收纳。",L"阿虞桌面",MB_OK|MB_ICONINFORMATION);
+                if(IsWindow(owner))DesktopOperationWarning().Show(owner,L"无法读取完整桌面列表，请稍后重新收纳。",L"阿虞桌面");
             return;
         }
         for(const auto& [id,entry]:entries){
@@ -2270,7 +2296,7 @@ struct OrganizerSession::Impl {
         if(const auto owner=std::exchange(pendingRearchive,nullptr)){
             if(!IsWindow(owner)||stopped||applying)return;
             if(!synchronized){
-                if(requested)MessageBoxW(owner,L"无法保存收纳清单，请稍后重试。",L"阿虞桌面",MB_OK|MB_ICONINFORMATION);
+                if(requested)DesktopOperationWarning().Show(owner,L"无法保存收纳清单，请稍后重试。",L"阿虞桌面");
                 return;
             }
             if(rearchive&&(requested||HasArchiveWork()))rearchive(owner);
@@ -2626,12 +2652,12 @@ struct OrganizerSession::Impl {
     // Leave ordinary external references intact; only organizer-managed payloads
     // may be moved, and a desktop path that already exists needs no file move.
     void RestoreSelectedToDesktop(HWND hwnd,const std::string& content,const std::vector<std::string>& ids){
-        const auto report=[&](const std::wstring& details){
-            error="archive";Publish(true);
+        const auto report=[&](const std::wstring& details,bool inUse=false){
+            error=inUse?"restore-in-use":"restore";Publish(true);
             // Test sessions use private fixture roots and receive the error via
             // Notify. On the actual desktop show only unsuccessful items.
-            if(automaticDesktop&&desktopArchiveRoots.empty()&&IsWindow(hwnd))
-                MessageBoxW(hwnd,details.c_str(),L"拖出收纳篮",MB_OK|MB_ICONWARNING);
+            if(automaticDesktop&&(desktopArchiveRoots.empty()||showRestoreWarningForTest))
+                DesktopOperationWarning().Show(hwnd,details,L"拖出收纳篮");
         };
         if(stopped)return;
         if(applying){report(L"正在处理其他收纳项目，请稍后再试。");return;}
@@ -2643,9 +2669,18 @@ struct OrganizerSession::Impl {
         Changes changes,physical;
         std::vector<archive::Row> done;
         std::vector<std::wstring> details;
-        size_t failures=0;
+        size_t failures=0,busyFailures=0;
         const auto skip=[&](const std::filesystem::path& file,const std::wstring& reason){
             ++failures;if(details.size()<8)details.push_back(file.filename().wstring()+L"： "+reason);
+        };
+        const auto occupied=[&](const std::filesystem::path& file,DWORD code){
+            if(RunningArchiveExecutable(file)){
+                ++busyFailures;skip(file,L"程序正在运行，请退出程序后再移回桌面。");return true;
+            }
+            if(FileInUse(code)){
+                ++busyFailures;skip(file,L"文件正在被使用，请关闭占用它的程序后重试。");return true;
+            }
+            return false;
         };
         const auto fileIndex=[](const std::wstring& value){
             const auto last=value.rfind(L'-');
@@ -2673,7 +2708,7 @@ struct OrganizerSession::Impl {
                     skip(from,L"不是受管收纳文件，原文件和引用均保留");continue;
                 }
                 archive::Row row{plan.desk/from.filename(),from,archive::Identity(from)};
-                if(row.id.empty()){skip(from,L"文件不存在或无法安全读取");continue;}
+                if(row.id.empty()){const auto code=GetLastError();if(!occupied(from,code))skip(from,L"文件不存在或无法安全读取");continue;}
                 if(!archive::Missing(row.original)){skip(from,L"桌面已有同名项目或无法访问，未覆盖");continue;}
                 const auto destKey=PathKey(row.original.u8string());
                 bool claimed=false;
@@ -2693,8 +2728,9 @@ struct OrganizerSession::Impl {
                 }
                 SetLastError(ERROR_SUCCESS);
                 if(!plan.Move(row,true)){
-                    if(GetLastError()==ERROR_PARTIAL_COPY)skip(from,L"移动未完全完成，请检查原位置、桌面或 AyuArchiveRecovery 恢复目录");
-                    else skip(from,L"无法安全移动，可能被占用，权限不足或目标已存在");
+                    const auto code=GetLastError();
+                    if(code==ERROR_PARTIAL_COPY)skip(from,L"移动未完全完成，请检查原位置、桌面或 AyuArchiveRecovery 恢复目录");
+                    else if(!occupied(from,code))skip(from,L"无法安全移动，可能被占用，权限不足或目标已存在");
                     continue;
                 }
                 // Cross-volume Move updates row.id while the copied destination
@@ -2735,7 +2771,7 @@ struct OrganizerSession::Impl {
             std::wstring message=L"以下项目未能完成还原：\n\n";
             for(const auto& detail:details)message+=detail+L"\n";
             if(failures>details.size())message+=L"另有 "+std::to_wstring(failures-details.size())+L" 项未完成。";
-            report(message);
+            report(message,busyFailures==failures);
         }
     }
     bool DropLinks(HWND hwnd,const std::string& collectionId,const std::vector<std::string>& paths,unsigned filter=0){
@@ -2767,7 +2803,7 @@ struct OrganizerSession::Impl {
                 return plan.DefaultDestination(OrganizerCategories{}.Kind(item));
             });
         }catch(...){}
-        if(!ok)MessageBoxW(hwnd,L"未完成收纳。请检查同名文件、权限或目录占用。",L"阿虞桌面",MB_ICONINFORMATION);
+        if(!ok)DesktopOperationWarning().Show(hwnd,L"未完成收纳。请检查同名文件、权限或目录占用。",L"阿虞桌面");
         if(ok)RefreshArchive();
         desktopSource.Refresh();return ok;
     }
@@ -3113,6 +3149,7 @@ struct OrganizerSession::Impl {
     std::optional<PendingMerge> pendingMerge;
     const bool automaticDesktop;
     const std::vector<std::wstring> desktopArchiveRoots;
+    bool showRestoreWarningForTest=false;
     // Outside the window, anything but a program window or another organizer
     // keeps the drag here with "移除"; the first point past the edge is often
     // over the clock or the window's own clear margin, not the wallpaper.
@@ -3219,7 +3256,7 @@ void OrganizerSession::Library(HWND hwnd,bool relocate){
         if(!s.state.archiveRoot.empty())s.Apply([&](auto& data){data.archiveRoot=dest.u8string();});
         s.RefreshArchive();s.desktopSource.Refresh();
         MessageBoxW(hwnd,(L"已移出桌面。可从「打开收纳目录」访问。\n"+dest.wstring()).c_str(),L"阿虞桌面",MB_OK);
-    }catch(...){MessageBoxW(hwnd,L"请先整理桌面，或检查收纳目录是否被占用、目标是否重名。不会覆盖已有目录。",L"阿虞桌面",MB_ICONINFORMATION);}
+    }catch(...){DesktopOperationWarning().Show(hwnd,L"请先整理桌面，或检查收纳目录是否被占用、目标是否重名。不会覆盖已有目录。",L"阿虞桌面");}
 }
 void OrganizerSession::Archive(HWND hwnd,bool restore){
     auto& s=*impl_;
@@ -3349,5 +3386,6 @@ bool OrganizerSession::MergeAtCursorForTest(std::string_view id,const POINT* at)
     impl_->RequestMerge(found->first,target->id,false);return impl_->pendingMerge.has_value();
 }
 void OrganizerSession::SetDesktopProbeForTest(std::function<bool(POINT)> probe){if(probe)impl_->overDesktop=std::move(probe);}
+void OrganizerSession::SetRestoreWarningForTest(bool enabled){impl_->showRestoreWarningForTest=enabled&&!impl_->desktopArchiveRoots.empty();}
 void OrganizerSession::SetDesktopRenameProbeForTest(std::function<bool()> probe){impl_->desktopRenameProbe=std::move(probe);}
 }

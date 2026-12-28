@@ -1,4 +1,5 @@
 ﻿#include "platform/windows/dock/frame_clock.h"
+#include "platform/windows/widget_ui/visual_frame_timer.h"
 #include <windows.h>
 #include <atomic>
 #include <cstdio>
@@ -11,6 +12,8 @@ namespace {
 std::atomic<int> frames{0};
 std::atomic<HWND> target{nullptr};
 FrameClock* frameClockRef = nullptr;
+lume::platform::windows::VisualFrameTimer* visualTimerRef=nullptr;
+constexpr UINT_PTR VisualTestTimer=0x6c21;
 bool slowFrame=false,queuedDuringPaint=false;
 bool CheckSyntheticCadence(){
     // Exercise the exact production dispatch gate using virtual display
@@ -52,6 +55,11 @@ bool CheckSyntheticCadence(){
 }
 
 LRESULT CALLBACK Procedure(HWND window, UINT message, WPARAM w, LPARAM l) {
+    if(message==WM_TIMER&&w==VisualTestTimer&&visualTimerRef){
+        const auto done=visualTimerRef->FinishFrame();
+        if(visualTimerRef->Active()&&window==target.load())++frames;
+        return 0;
+    }
     if (message == WM_APP + 1) {
         if(slowFrame){
             // Deliberately hold the dispatch gate through a real slow paint.
@@ -135,9 +143,20 @@ int main() {
     slowFrame=true;queuedDuringPaint=false;
     if(!ExpectFrames("real slow paint (no queued backlog)",third,350)||queuedDuringPaint)++failures;
     slowFrame=false;
+    // Destroy an active target without an explicit pause (unexpected HWND
+    // teardown). Its frame worker must park and still be reusable.
+    DestroyWindow(third);Pump(100);
+    if(frameClock.Running()){std::fprintf(stderr,"FAIL dead HWND still running\n");++failures;}
+    frameClock.Start(second,WM_APP+1);
+    if(!ExpectFrames("restart after unexpected destruction",second,200))++failures;
     frameClock.Pause();
+    lume::platform::windows::VisualFrameTimer visualTimer;
+    visualTimerRef=&visualTimer;
+    if(!visualTimer.Start(second,VisualTestTimer)||!ExpectFrames("visual timer native identifier",second,200))++failures;
+    visualTimer.Stop();Pump(35);frames=0;Pump(70);
+    if(frames.load()!=0){std::fprintf(stderr,"FAIL idle visual timer\n");++failures;}
+    visualTimerRef=nullptr;
     DestroyWindow(second);
-    DestroyWindow(third);
     if (failures) std::fprintf(stderr, "FAIL: %d frame-clock lifecycle stage(s) stalled\n", failures);
     return failures ? 1 : 0;
 }

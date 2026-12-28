@@ -1015,39 +1015,51 @@ int DesktopCardHoverRegression(){
     const int visibleGrowthSample=static_cast<int>(size.right*.022f);
     Expect(animate?alphaAt(visibleGrowthSample,mid)<=1:alphaAt(visibleGrowthSample,mid)>=240,"idle gap large enough for perceptible six-percent expansion");
     const auto center=MAKELPARAM(size.right/2,size.bottom/2);
+    unsigned actualFrames=0;
+    const auto advance=[&](DWORD ms){
+        const auto deadline=GetTickCount64()+ms;
+        do{
+            MSG message{};
+            while(PeekMessageW(&message,hwnd,WM_TIMER,WM_TIMER,PM_REMOVE)){
+                if(message.wParam==hover_card::Timer)++actualFrames;
+                DispatchMessageW(&message);
+            }
+            Sleep(1);
+        }while(GetTickCount64()<deadline);
+    };
     SendMessageW(hwnd,WM_MOUSEMOVE,0,center);
     const auto initialPaints=paints;
-    for(int i=0;i<5;++i){Sleep(40);SendMessageW(hwnd,WM_TIMER,hover_card::Timer,0);Expect(same(),"hover never resizes/moves native HWND or saved bounds");}
+    for(int i=0;i<5;++i){advance(40);Expect(same(),"hover never resizes/moves native HWND or saved bounds");}
     Expect(alphaAt(1,mid)>=240,"hover expands the actual colored panel, not merely its text");
-    Expect(!animate||paints>initialPaints,"enabled hover interpolates visible content");
-    const auto settled=paints;Sleep(40);SendMessageW(hwnd,WM_TIMER,hover_card::Timer,0);
-    Expect(paints==settled,"hover timer at rest does not paint another frame");
+    Expect(!animate||(paints>initialPaints&&actualFrames>=3),"real refresh messages interpolate visible content");
+    const auto settled=paints;const auto settledFrames=actualFrames;advance(65);
+    Expect(paints==settled&&actualFrames<=settledFrames+1,"hover timer at rest does not paint another frame");
     // Real native pixels: setting 50 halves the original idle inset; zero
     // disables size animation and cannot leave a recurring hover timer.
     widget_hover::Settings half{50,100,300};widget_hover::Set(glass_scope::Notes,&half);
     SendMessageW(hwnd,WM_SETTINGCHANGE,0,0);SendMessageW(hwnd,WM_MOUSELEAVE,0,0);
-    Sleep(320);SendMessageW(hwnd,WM_TIMER,hover_card::Timer,0);
+    advance(320);
     Expect(alphaAt(visibleGrowthSample,mid)>=240&&(!animate||alphaAt(1,mid)<=1),"half amplitude has a smaller actual idle inset");
     const auto opaqueWidth=[&]{
         SendMessageW(hwnd,WM_PRINTCLIENT,reinterpret_cast<WPARAM>(dc),PRF_CLIENT);GdiFlush();
         unsigned n=0;for(int x=0;x<size.right;++x)if((static_cast<const unsigned*>(bits)[static_cast<size_t>(mid)*static_cast<size_t>(size.right)+static_cast<size_t>(x)]>>24)>=240)++n;return n;
     };
     const auto halfIdle=opaqueWidth();SendMessageW(hwnd,WM_MOUSEMOVE,0,center);
-    std::vector<unsigned> samples{halfIdle};for(int i=0;i<5;++i){Sleep(24);SendMessageW(hwnd,WM_TIMER,hover_card::Timer,0);samples.push_back(opaqueWidth());}
-    Sleep(240);SendMessageW(hwnd,WM_TIMER,hover_card::Timer,0);
+    std::vector<unsigned> samples{halfIdle};for(int i=0;i<5;++i){advance(24);samples.push_back(opaqueWidth());}
+    advance(240);
     const auto halfFull=opaqueWidth();std::set<unsigned> distinct(samples.begin(),samples.end());
-    Expect(!animate||(halfFull>halfIdle&&distinct.size()>=3&&samples.back()<halfFull),"300 ms hover has several real intermediate presentations at fixed frame cadence");
+    Expect(!animate||(halfFull>halfIdle&&distinct.size()>=3&&samples.back()<halfFull),"300 ms hover has several real intermediate presentations from real refresh messages");
     widget_hover::Settings off{0,100,80};widget_hover::Set(glass_scope::Notes,&off);
     SendMessageW(hwnd,WM_SETTINGCHANGE,0,0);SendMessageW(hwnd,WM_MOUSELEAVE,0,0);
     SendMessageW(hwnd,WM_MOUSEMOVE,0,center);SendMessageW(hwnd,WM_MOUSELEAVE,0,0);
-    const auto disabledPaints=paints;Sleep(40);SendMessageW(hwnd,WM_TIMER,hover_card::Timer,0);
+    const auto disabledPaints=paints;advance(40);
     Expect(alphaAt(1,mid)>=240&&paints==disabledPaints&&same(),"zero amplitude is full-size and does not animate or resize HWND");
     widget_hover::Set(glass_scope::Notes,nullptr);SendMessageW(hwnd,WM_SETTINGCHANGE,0,0);
     SendMessageW(hwnd,WM_MOUSEMOVE,0,center);
     SendMessageW(hwnd,WM_MOUSELEAVE,0,0);
-    Sleep(20);SendMessageW(hwnd,WM_TIMER,hover_card::Timer,0);
+    advance(20);
     ShowWindow(hwnd,SW_HIDE);
-    const auto hiddenPaints=paints;Sleep(40);SendMessageW(hwnd,WM_TIMER,hover_card::Timer,0);
+    const auto hiddenPaints=paints;advance(65);
     Expect(paints==hiddenPaints&&!IsWindowVisible(hwnd),"hidden or desktop transition kills hover work");
     MSG m{};bool timerPending=false;
     while(PeekMessageW(&m,hwnd,WM_TIMER,WM_TIMER,PM_REMOVE))if(m.wParam==hover_card::Timer)timerPending=true;
@@ -1057,7 +1069,7 @@ int DesktopCardHoverRegression(){
     while(PeekMessageW(&m,hwnd,WM_TIMER,WM_TIMER,PM_REMOVE))
         Expect(m.wParam!=hover_card::Timer,"no continuous hidden hover timer");
     SelectObject(dc,prev);DeleteObject(dib);DeleteDC(dc);widget.Stop();
-    std::cout<<"DESKTOP_CARD_HOVER_PASS pane=1 fixedBounds=1 idleStopped=1 hiddenStopped=1 reduced="<<!animate<<"\n";
+    std::cout<<"DESKTOP_CARD_HOVER_PASS pane=1 fixedBounds=1 idleStopped=1 hiddenStopped=1 actualFrames="<<actualFrames<<" reduced="<<!animate<<"\n";
     return 0;
 }
 }

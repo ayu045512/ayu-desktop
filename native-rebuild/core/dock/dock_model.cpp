@@ -206,7 +206,6 @@ bool Valid(const Preferences& value, const TextKey& pathKey) {
     return ValidScreen(value) && value.iconScale >= MinIconScale && value.iconScale <= MaxIconScale &&
            value.reflectionRatio >= 0 && value.reflectionRatio <= 100 &&
            value.reflectionTransparency >= 0 && value.reflectionTransparency <= 100 &&
-           value.animationDuration>=50 && value.animationDuration<=2000 &&
            value.launchpadScale>=MinLaunchpadScale&&value.launchpadScale<=MaxLaunchpadScale&&
            value.launchpadIconScale>=MinLaunchpadIconScale&&value.launchpadIconScale<=MaxLaunchpadIconScale&&
            ValidLaunchpadSpacing(value.launchpadSpacingX)&&ValidLaunchpadSpacing(value.launchpadSpacingY)&&
@@ -283,8 +282,6 @@ bool Encode(const Preferences& value, std::string& output) {
                          {"transparent", value.transparent}, {"acrylic", value.acrylic}, {"reflection", value.reflection},
                          {"reflectionRatio", value.reflectionRatio}, {"reflectionTransparency", value.reflectionTransparency},
                          {"systemTray", value.systemTray}, {"controlCenter", value.controlCenter}, {"showRunning", value.showRunning}, {"runningPreview", value.runningPreview},
-                         {"animation",value.animation},{"animateRestore",value.animateRestore},{"animateLaunch",value.animateLaunch},
-                         {"animateClose",value.animateClose},{"animationDuration",value.animationDuration},
                          {"screen", value.screen}, {"summonEnabled", value.summonEnabled}, {"summonShortcutCode", value.summonShortcutCode},
                          {"summonShortcutFormat", 2},
                          {"iconScale", value.iconScale},
@@ -356,7 +353,7 @@ bool Decode(const std::string& input, Preferences& output, const TextKey& pathKe
         Preferences value;
         value.enabled = json.at("enabled").get<bool>();
         value.frosted = json.at("frosted").get<bool>();
-        for (const auto* key : {"transparent", "acrylic", "reflection", "systemTray", "controlCenter", "showRunning", "runningPreview", "animation", "animateRestore", "animateLaunch", "animateClose", "launchpadEnabled", "launchpadList", "launchpadShowNames", "summonEnabled"})
+        for (const auto* key : {"transparent", "acrylic", "reflection", "systemTray", "controlCenter", "showRunning", "runningPreview", "launchpadEnabled", "launchpadList", "launchpadShowNames", "summonEnabled"})
             if (json.contains(key) && !json.at(key).is_boolean()) return false;
         if (json.contains("transparent")) value.transparent = json.at("transparent").get<bool>();
         if (json.contains("acrylic")) value.acrylic = json.at("acrylic").get<bool>();
@@ -366,15 +363,6 @@ bool Decode(const std::string& input, Preferences& output, const TextKey& pathKe
         if (json.contains("showNotificationArea")) {
             if (!json.at("showNotificationArea").is_boolean()) return false;
             value.showNotificationArea = json.at("showNotificationArea").get<bool>();
-        }
-        if (json.contains("animation")) value.animation = json.at("animation").get<bool>();
-        if (json.contains("animateRestore")) value.animateRestore = json.at("animateRestore").get<bool>();
-        if (json.contains("animateLaunch")) value.animateLaunch = json.at("animateLaunch").get<bool>();
-        if (json.contains("animateClose")) value.animateClose = json.at("animateClose").get<bool>();
-        if (json.contains("animationDuration")) {
-            const auto& ms=json.at("animationDuration");
-            if (!ms.is_number_integer() || ms<50 || ms>2000) return false;
-            value.animationDuration=ms.get<int>();
         }
         if (json.contains("runningPreview")) value.runningPreview = json.at("runningPreview").get<bool>();
         if (json.contains("showRunning")) value.showRunning = json.at("showRunning").get<bool>();
@@ -405,7 +393,10 @@ bool Decode(const std::string& input, Preferences& output, const TextKey& pathKe
             else if (*mode != "shortcut") return false;
         }
         const bool currentShortcutFormat = json.contains("summonShortcutFormat");
-        bool migrated = !currentShortcutFormat && !json.contains("summonShortcutCode");
+        // Retired Genie settings are ignored, then omitted when the v1 file is rewritten.
+        bool migrated = (!currentShortcutFormat && !json.contains("summonShortcutCode")) ||
+            json.contains("animation") || json.contains("animateRestore") || json.contains("animateLaunch") ||
+            json.contains("animateClose") || json.contains("animationDuration");
         if (currentShortcutFormat && (!json.at("summonShortcutFormat").is_number_integer() ||
                                      json.at("summonShortcutFormat") != 2)) return false;
         if (json.contains("summonShortcutCode")) {
@@ -684,7 +675,7 @@ void AppendWindows(std::vector<Item>& items, const std::vector<ProgramWindow>& w
 std::vector<Item> DockItemsFor(const Preferences& prefs, const std::vector<std::string>& targets,
                             const std::vector<RunningApp>& running, const TextKey& pathKey,
                             std::string_view lumePath, bool managerOpen,
-                            const std::map<std::string, std::vector<std::string>>& collectionTargets) {
+                            const std::map<std::string, std::vector<std::string>>&) {
     auto openApps = running;
     // Window enumeration excludes our own process so resident widgets never
     // become running apps. Add only the open manager, even if its pin is hidden.
@@ -694,19 +685,6 @@ std::vector<Item> DockItemsFor(const Preferences& prefs, const std::vector<std::
         })) openApps.push_back({std::string(lumePath), "阿虞"});
     auto items = DockItems(prefs.pinned, targets, openApps, pathKey, prefs.lumeVisible, prefs.lumePosition, lumePath,
                            SystemTrayAvailable && prefs.controlCenter, prefs.showRunning, prefs.runningPreview);
-    if (prefs.animation) {
-        for (auto& item : items) {
-            if (item.kind != Kind::Pinned && item.kind != Kind::Running && item.kind != Kind::Lume) continue;
-            const auto key = pathKey(!item.runningProgram.empty() ? item.runningProgram :
-                                     !item.target.empty() ? item.target : item.path);
-            const auto found = std::find_if(openApps.begin(), openApps.end(),
-                [&](const auto& app) { return pathKey(app.executable) == key; });
-            if (found == openApps.end()) continue;
-            item.animationWindows = found->windows;
-            if (item.animationWindows.empty() && found->frontWindow)
-                item.animationWindows.push_back(found->frontWindow);
-        }
-    }
     std::vector<Item> groups;
     for (const auto& id : prefs.dockCollections) {
         const auto* collection = FindCollection(prefs, id);
@@ -715,20 +693,6 @@ std::vector<Item> DockItemsFor(const Preferences& prefs, const std::vector<std::
         const auto members = CollectionItems(*collection, pathKey);
         for (std::size_t i = 0; i < std::min<std::size_t>(4, members.size()); ++i)
             item.previewPaths.push_back(members[i].path);
-        const auto targetsForGroup = collectionTargets.find(id);
-        if (prefs.animation && targetsForGroup != collectionTargets.end()) {
-            item.collectionPrograms = targetsForGroup->second;
-            std::vector<std::string> keys;
-            for (const auto& program : item.collectionPrograms) keys.push_back(pathKey(program));
-            for (const auto& app : openApps) {
-                const auto program = pathKey(app.executable);
-                if (std::none_of(keys.begin(), keys.end(), [&](const auto& key) {
-                    return key == program || InstallSubfolder(key, program);
-                })) continue;
-                item.animationWindows.insert(item.animationWindows.end(), app.windows.begin(), app.windows.end());
-                if (app.windows.empty() && app.frontWindow) item.animationWindows.push_back(app.frontWindow);
-            }
-        }
         groups.push_back(std::move(item));
     }
     auto afterLaunchpad = prefs.launchpadEnabled ? items.begin() + 1 : items.erase(items.begin());

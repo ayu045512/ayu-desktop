@@ -94,14 +94,14 @@ test("actual manager changelog remains dark and legible in dark and light appear
         // Repeat with realistic long release notes at a small viewport. The
         // user should see the text and action without losing the footer.
         await page.setViewportSize({width:620,height:500});
-        const bullets=Array.from({length:6},(_,i)=>(i+1)+". \u4fee\u590d\u684c\u9762\u7ec4\u4ef6\u7684\u7a97\u53e3\u5c42\u7ea7\u3001\u5347\u7ea7\u63d0\u793a\u3001\u4e3b\u9898\u6750\u8d28\u548c\u9009\u62e9\u6846\u3002\u4fdd\u7559\u539f\u7248\u529f\u80fd\uff0c\u6d4b\u8bd5\u5355\u72ec\u8bbe\u7f6e\uff0c\u68c0\u67e5\u8fde\u7eed\u5207\u6362\u65f6\u7684\u52a8\u6548\u548c\u5b9e\u9645\u7a97\u53e3\u3002");
+        const bullets=Array.from({length:10},(_,i)=>(i+1)+". \u4fee\u590d\u684c\u9762\u7ec4\u4ef6\u7684\u7a97\u53e3\u5c42\u7ea7\u3001\u5347\u7ea7\u63d0\u793a\u3001\u4e3b\u9898\u6750\u8d28\u548c\u9009\u62e9\u6846\u3002\u4fdd\u7559\u539f\u7248\u529f\u80fd\uff0c\u6d4b\u8bd5\u5355\u72ec\u8bbe\u7f6e\uff0c\u68c0\u67e5\u8fde\u7eed\u5207\u6362\u65f6\u7684\u52a8\u6548\u548c\u5b9e\u9645\u7a97\u53e3\u3002");
         const full={...note,release:release==='1.0.1.8'?'1.0.1.10':'1.0.1.11',bullets:{'zh-CN':bullets,'zh-TW':bullets,en:bullets}};
         await page.evaluate(message=>componentFixture.receive(message),full);
         const scroll=await dialog.evaluate(node=>{
           const list=node.querySelector('ul'),okay=node.querySelector('.ayu-whats-new__okay'),rect=okay.getBoundingClientRect();
           return {scrollable:list.scrollHeight>list.clientHeight,okayVisible:rect.top>=0&&rect.bottom<=innerHeight,rows:list.children.length};
         });
-        assert.deepEqual(scroll,{scrollable:true,okayVisible:true,rows:6});
+        assert.deepEqual(scroll,{scrollable:true,okayVisible:true,rows:10});
         await page.screenshot({path:output+appearance+'-compact.png'});
         await dialog.locator('.ayu-whats-new__okay').click();
         await page.setViewportSize({width:1100,height:720});

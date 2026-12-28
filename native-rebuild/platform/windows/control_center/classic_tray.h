@@ -22,33 +22,52 @@
 
 namespace lume::platform::windows::control_center::classic {
 struct Item { HWND bar; POINT center; std::wstring label; LONG index; };
-inline BOOL CALLBACK Gather(HWND bar,LPARAM l){
+inline int MessengerIcon(const std::wstring& value);
+inline bool TrayGeometryHidden(HWND tray,HWND bar){
+    if(!IsWindowVisible(tray)||!IsWindowVisible(bar))return true;
+    RECT bounds{},intersection{};MONITORINFO info{sizeof(info)};
+    if(!GetWindowRect(tray,&bounds)||!GetMonitorInfoW(MonitorFromWindow(tray,MONITOR_DEFAULTTONEAREST),&info))return false;
+    return !IntersectRect(&intersection,&bounds,&info.rcMonitor)||
+        intersection.right-intersection.left<=2||intersection.bottom-intersection.top<=2;
+}
+inline BOOL GatherItems(HWND bar,std::vector<Item>& list,bool allowHiddenQq){
     wchar_t type[64]{};
     if(!GetClassNameW(bar,type,64)||wcscmp(type,L"ToolbarWindow32")!=0||GetDlgCtrlID(bar)!=1504)return TRUE;
     IAccessible* acc=nullptr;
     if(FAILED(AccessibleObjectFromWindow(bar,static_cast<DWORD>(OBJID_CLIENT),IID_IAccessible,reinterpret_cast<void**>(&acc)))||!acc)return TRUE;
-    auto& list=*reinterpret_cast<std::vector<Item>*>(l);
+    const bool hiddenQq=allowHiddenQq&&TrayGeometryHidden(FindWindowW(L"Shell_TrayWnd",nullptr),bar);
     LONG count=0;acc->get_accChildCount(&count);
     for(LONG i=1;i<=count&&i<=256;++i){
         VARIANT id{};id.vt=VT_I4;id.lVal=i;
         LONG x=0,y=0,w=0,h=0;
-        if(FAILED(acc->accLocation(&x,&y,&w,&h,id))||w<=0||h<=0)continue;
-        POINT p{x+w/2,y+h/2};if(!ScreenToClient(bar,&p))continue;
+        const bool located=SUCCEEDED(acc->accLocation(&x,&y,&w,&h,id))&&w>0&&h>0;
+        if(!located&&!hiddenQq)continue;
+        POINT p{x+w/2,y+h/2};
+        const bool pointValid=located&&ScreenToClient(bar,&p);
+        if(!pointValid&&!hiddenQq)continue;
         BSTR name=nullptr;acc->get_accName(id,&name);
         std::wstring text=name?name:L"";SysFreeString(name);
         if(text.empty())text=L"托盘图标 "+std::to_wstring(i);
         for(auto& ch:text)if(ch<L' ')ch=L' ';
+        if(allowHiddenQq&&MessengerIcon(text)!=2)continue;
+        if(!pointValid)p={};
         list.push_back({bar,p,std::move(text),i});
     }
     acc->Release();return TRUE;
 }
-inline std::vector<Item> Read(){
+inline BOOL CALLBACK Gather(HWND bar,LPARAM l){
+    return GatherItems(bar,*reinterpret_cast<std::vector<Item>*>(l),false);
+}
+inline BOOL CALLBACK GatherQq(HWND bar,LPARAM l){
+    return GatherItems(bar,*reinterpret_cast<std::vector<Item>*>(l),true);
+}
+inline std::vector<Item> Read(bool qqRecovery=false){
     std::vector<Item> result;
     const auto tray=FindWindowW(L"Shell_TrayWnd",nullptr);
     const auto area=tray?FindWindowExW(tray,nullptr,L"TrayNotifyWnd",nullptr):nullptr;
     const auto more=FindWindowW(L"NotifyIconOverflowWindow",nullptr);
-    if(area)EnumChildWindows(area,Gather,reinterpret_cast<LPARAM>(&result));
-    if(more)EnumChildWindows(more,Gather,reinterpret_cast<LPARAM>(&result));
+    if(area)EnumChildWindows(area,qqRecovery?GatherQq:Gather,reinterpret_cast<LPARAM>(&result));
+    if(more)EnumChildWindows(more,qqRecovery?GatherQq:Gather,reinterpret_cast<LPARAM>(&result));
     return result;
 }
 
@@ -270,6 +289,15 @@ struct TrayEndpoint {
     UINT id=0,message=0,version=0;
     POINT anchor{};
 };
+inline std::optional<TrayEndpoint> UniqueVerifiedMessengerEndpoint(const std::vector<TrayEndpoint>& matches){
+    std::optional<TrayEndpoint> result;
+    for(const auto& match:matches){
+        if(!result){result=match;continue;}
+        if(result->owner!=match.owner||result->pid!=match.pid||result->id!=match.id||
+           result->message!=match.message||result->version!=match.version)return std::nullopt;
+    }
+    return result; // The same native icon may appear in both tray toolbars.
+}
 struct CallbackWords {WPARAM w=0;LPARAM l=0;};
 inline bool SupportedCallback(UINT version,UINT id,UINT message){
     return (version==0||version==NOTIFYICON_VERSION||version==NOTIFYICON_VERSION_4)&&
@@ -285,11 +313,7 @@ inline CallbackWords EncodeCallback(const TrayEndpoint& target,UINT event){
 // messenger chat frame and its exact Qt/Electron notification window.
 inline bool HiddenMessengerGeometry(HWND tray,const Item& item,HWND verifiedFrame){
     if(!verifiedFrame||!IsWindow(verifiedFrame)||!MessengerIcon(item.label))return false;
-    if(!IsWindowVisible(tray)||!IsWindowVisible(item.bar))return true;
-    RECT bounds{},intersection{};MONITORINFO info{sizeof(info)};
-    if(!GetWindowRect(tray,&bounds)||!GetMonitorInfoW(MonitorFromWindow(tray,MONITOR_DEFAULTTONEAREST),&info))return false;
-    return !IntersectRect(&intersection,&bounds,&info.rcMonitor)||
-        intersection.right-intersection.left<=2||intersection.bottom-intersection.top<=2;
+    return TrayGeometryHidden(tray,item.bar);
 }
 inline bool ExactMessengerTrayWindow(HWND trayWindow,HWND verifiedFrame,int kind){
     DWORD framePid=0,ownerPid=0;
@@ -311,7 +335,15 @@ inline bool SameAccessibleTrayLabel(const std::wstring& expected,const wchar_t* 
     for(auto& ch:normalized)if(ch<L' ')ch=L' ';
     return normalized==expected;
 }
-inline std::optional<TrayEndpoint> ResolveEndpoint(const Item& item,HWND verifiedMessengerFrame=nullptr){
+inline bool ExactQqTrayWindow(HWND trayWindow,const std::function<bool(DWORD)>& expectedOwner){
+    DWORD pid=0;
+    if(!expectedOwner||!IsWindow(trayWindow)||!GetWindowThreadProcessId(trayWindow,&pid)||!pid||
+       IsWindowVisible(trayWindow)||GetWindow(trayWindow,GW_OWNER))return false;
+    wchar_t cls[96]{};
+    return GetClassNameW(trayWindow,cls,ARRAYSIZE(cls))&&wcscmp(cls,L"Electron_NotifyIconHostWindow")==0&&expectedOwner(pid);
+}
+inline std::optional<TrayEndpoint> ResolveEndpoint(const Item& item,HWND verifiedMessengerFrame=nullptr,
+    const std::function<bool(DWORD)>& verifiedQqOwner={}){
     wchar_t cls[64]{};
     const auto tray=FindWindowW(L"Shell_TrayWnd",nullptr);
     const auto area=tray?FindWindowExW(tray,nullptr,L"TrayNotifyWnd",nullptr):nullptr;
@@ -327,15 +359,25 @@ inline std::optional<TrayEndpoint> ResolveEndpoint(const Item& item,HWND verifie
           reinterpret_cast<void**>(&acc)))||!acc)return std::nullopt;
     VARIANT child{};child.vt=VT_I4;child.lVal=item.index;
     BSTR label=nullptr;LONG x=0,y=0,w=0,h=0,count=0;
-    const bool valid=acc->get_accName(child,&label)==S_OK&&SameAccessibleTrayLabel(item.label,label)&&
-        SUCCEEDED(acc->accLocation(&x,&y,&w,&h,child))&&w>0&&h>0&&SUCCEEDED(acc->get_accChildCount(&count));
-    SysFreeString(label);acc->Release();
-    if(!valid||item.index<1||item.index>count)return std::nullopt;
     const int messengerKind=MessengerIcon(item.label);
     const bool exactMessenger=verifiedMessengerFrame&&IsWindow(verifiedMessengerFrame)&&messengerKind;
-    const bool hiddenGeometry=HiddenMessengerGeometry(tray,item,verifiedMessengerFrame);
+    const bool exactQq=messengerKind==2&&static_cast<bool>(verifiedQqOwner);
+    const bool stableRecord=exactMessenger||exactQq;
+    const bool hiddenGeometry=(exactQq&&TrayGeometryHidden(tray,item.bar))||HiddenMessengerGeometry(tray,item,verifiedMessengerFrame);
+    const bool located=SUCCEEDED(acc->accLocation(&x,&y,&w,&h,child))&&w>0&&h>0;
+    const bool valid=acc->get_accName(child,&label)==S_OK&&SameAccessibleTrayLabel(item.label,label)&&
+        (located||(exactQq&&hiddenGeometry))&&SUCCEEDED(acc->get_accChildCount(&count));
+    SysFreeString(label);acc->Release();
+    if(!valid||item.index<1||item.index>count)return std::nullopt;
     POINT screen{x+w/2,y+h/2},point=screen;
-    if(!ScreenToClient(item.bar,&point))return std::nullopt;
+    if(!located){
+        point=item.center;screen=point;
+        if(!ClientToScreen(item.bar,&screen))return std::nullopt;
+    }else if(!ScreenToClient(item.bar,&point))return std::nullopt;
+    const auto exactOwner=[&](HWND owner){
+        return (!exactMessenger||ExactMessengerTrayWindow(owner,verifiedMessengerFrame,messengerKind))&&
+            (!exactQq||ExactQqTrayWindow(owner,verifiedQqOwner));
+    };
     const HANDLE process=OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION|PROCESS_VM_OPERATION|PROCESS_VM_READ|PROCESS_VM_WRITE,FALSE,pid);
     if(!process)return std::nullopt;
     BOOL localWow=FALSE,remoteWow=FALSE;
@@ -362,9 +404,9 @@ inline std::optional<TrayEndpoint> ResolveEndpoint(const Item& item,HWND verifie
     // Known prefix of the classic tray data. No arbitrary memory scans.
     struct TrayRecord {HWND owner;UINT id,message;DWORD state,version;};
     TrayRecord record{};
-    if(exactMessenger)hit=static_cast<DWORD_PTR>(item.index-1);
+    if(stableRecord)hit=static_cast<DWORD_PTR>(item.index-1);
     if(send(TB_BUTTONCOUNT,0,0,buttons)&&buttons==static_cast<DWORD_PTR>(count)&&
-       (exactMessenger||(WriteProcessMemory(process,memory,&point,sizeof(point),&copied)&&copied==sizeof(point)&&
+       (stableRecord||(WriteProcessMemory(process,memory,&point,sizeof(point),&copied)&&copied==sizeof(point)&&
        send(TB_HITTEST,0,reinterpret_cast<LPARAM>(memory),hit)&&hit==static_cast<DWORD_PTR>(item.index-1)))&&
        send(TB_GETBUTTON,hit,reinterpret_cast<LPARAM>(memory),retrieved)&&retrieved&&
        ReadProcessMemory(process,memory,&button,sizeof(button),&copied)&&copied==sizeof(button)&&
@@ -377,10 +419,10 @@ inline std::optional<TrayEndpoint> ResolveEndpoint(const Item& item,HWND verifie
         if(ownerPid&&ProcessIdToSessionId(GetCurrentProcessId(),&session)&&ProcessIdToSessionId(ownerPid,&ownerSession)&&
            session==ownerSession){
             const bool iconRect=SUCCEEDED(Shell_NotifyIconGetRect(&id,&icon))&&!IsRectEmpty(&icon);
-            if(!exactMessenger){
+            if(!stableRecord){
                 if(iconRect&&PtInRect(&icon,screen))
                     result=TrayEndpoint{record.owner,ownerPid,record.id,record.message,record.version,screen};
-            }else if((iconRect||hiddenGeometry)&&ExactMessengerTrayWindow(record.owner,verifiedMessengerFrame,messengerKind)){
+            }else if((iconRect||hiddenGeometry)&&exactOwner(record.owner)){
                 // Re-read the same index and its accessible label to reject
                 // tray reordering or a stale button when coordinates are stale.
                 DWORD_PTR countAgain=0,retrievedAgain=0;
@@ -392,7 +434,7 @@ inline std::optional<TrayEndpoint> ResolveEndpoint(const Item& item,HWND verifie
                    ReadProcessMemory(process,reinterpret_cast<const void*>(again.dwData),&recordAgain,sizeof(recordAgain),&copied)&&copied==sizeof(recordAgain)&&
                    recordAgain.owner==record.owner&&recordAgain.id==record.id&&
                    recordAgain.message==record.message&&recordAgain.version==record.version&&
-                   ExactMessengerTrayWindow(recordAgain.owner,verifiedMessengerFrame,messengerKind)){
+                   exactOwner(recordAgain.owner)){
                     IAccessible* fresh=nullptr;
                     if(SUCCEEDED(AccessibleObjectFromWindow(item.bar,static_cast<DWORD>(OBJID_CLIENT),IID_IAccessible,
                           reinterpret_cast<void**>(&fresh)))&&fresh){
@@ -430,6 +472,12 @@ inline bool ProcessMatchesMessenger(DWORD pid,int kind){
     const auto parent=std::filesystem::path(path).parent_path();
     return std::any_of(parent.begin(),parent.end(),[](const auto& p){return !_wcsicmp(p.c_str(),L"Tencent");});
 }
+// Electron QQ uses a native single-click release; Qt Weixin uses one double-click.
+template<typename Deliver>
+bool MessengerActivationEvents(int kind,Deliver deliver){
+    if(kind==2)return deliver(WM_LBUTTONDOWN)&&deliver(WM_LBUTTONUP);
+    return kind==1&&deliver(WM_LBUTTONDBLCLK);
+}
 inline bool ActivateVerifiedMessenger(const Item& selected,const std::function<bool(DWORD)>& expectedOwner){
     const auto items=Read();
     if(std::count_if(items.begin(),items.end(),[&](const auto& item){return item.label==selected.label;})!=1)return false;
@@ -437,9 +485,7 @@ inline bool ActivateVerifiedMessenger(const Item& selected,const std::function<b
         const auto target=ResolveEndpoint(item);
         if(!target||!expectedOwner||!expectedOwner(target->pid))return false;
         AllowSetForegroundWindow(target->pid);
-        // A single exact double-click notification is sufficient; do not
-        // generate an extra up/click that could toggle the restored app again.
-        return DeliverCallback(*target,WM_LBUTTONDBLCLK);
+        return MessengerActivationEvents(MessengerIcon(item.label),[&](UINT event){return DeliverCallback(*target,event);});
     }
     return false;
 }

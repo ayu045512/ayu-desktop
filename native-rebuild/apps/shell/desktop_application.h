@@ -74,6 +74,7 @@ struct DesktopApplicationOptions {
     // Test-only; ignored unless verification is enabled.
     std::function<bool()> verificationReminderAllowed;
     bool verification=false;
+    bool verificationOperationWarning=false; // opt-in isolated native popup regression
     bool startupProbe=false;
     // Keep the retired player available only to its isolated legacy fixtures.
     bool verificationBuiltInMusic=false;
@@ -86,6 +87,7 @@ struct DesktopApplicationOptions {
     std::function<void(const std::wstring&)> onMessage;
     // Isolated injected-update tests may have no Explorer notification area.
     bool verificationTraylessUpdateLoop=false;
+    bool verificationTraylessManagerLoop=false; // isolated manager lifecycle, never in the release entry
 };
 class DesktopApplication final {
 public:

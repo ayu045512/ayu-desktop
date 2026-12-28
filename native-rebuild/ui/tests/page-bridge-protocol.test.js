@@ -17,9 +17,15 @@ for(const [,name,expression] of layoutSource.matchAll(/inline constexpr unsigned
   assert.ok(terms.every(term=>/^\d+$/.test(term)||layoutConstants.has(term)),`unrecognized layout limit: ${expression}`);
   layoutConstants.set(name,terms.reduce((value,term)=>value+(layoutConstants.has(term)?layoutConstants.get(term):Number(term)),0));
 }
+// Resolve named native limits instead of silently omitting their commands.
+const dockHeader = readFileSync(new URL('../../core/dock/dock_model.h', import.meta.url), 'utf8');
+const dockBase = Number(dockHeader.match(/DoubleTapSummonShortcutBase\s*=\s*(\d+)\s*;/)[1]);
+const dockMax = dockBase + Number(dockHeader.match(/MaxSummonShortcutCode\s*=\s*DoubleTapSummonShortcutBase\s*\+\s*(\d+)\s*;/)[1]);
+const nativeMax = raw => raw === 'dynamic_island::ExpandedLayoutMaximum' ? layoutConstants.get('ExpandedLayoutMaximum') :
+  raw === 'dock::MaxSummonShortcutCode' ? dockMax : Number(raw);
 const exact = new Set([...source.matchAll(/\{\s*L"(v1\|[^"]*)"\s*,\s*PageCommand::\w+\s*\}/g)].map(m => m[1]));
-const numeric = [...source.matchAll(/\{L"(v1\|[^"]*\|)",(\d+),(\d+|dynamic_island::ExpandedLayoutMaximum),PageCommand::\w+\}/g)]
-  .map(m => ({prefix: m[1], min: Number(m[2]), max: m[3]==='dynamic_island::ExpandedLayoutMaximum'?layoutConstants.get('ExpandedLayoutMaximum'):Number(m[3])}));
+const numeric = [...source.matchAll(/\{L"(v1\|[^"]*\|)",(\d+),(\d+|dynamic_island::ExpandedLayoutMaximum|dock::MaxSummonShortcutCode),PageCommand::\w+\}/g)]
+  .map(m => ({prefix: m[1], min: Number(m[2]), max: nativeMax(m[3])}));
 const delay = source.match(/delayPrefix = L"(v1\|[^"]*\|)";[\s\S]*?if \(delay < (\d+) \|\| delay > (\d+)\)/);
 numeric.push({prefix: delay[1], min: Number(delay[2]), max: Number(delay[3])});
 // Drops carry files and go through postMessageWithAdditionalObjects, not send().
@@ -28,10 +34,11 @@ const dropMessages = ['v1|wallpaper|dropFiles', 'v1|music|dropFiles'];
 const hostAccepts = message => exact.has(message) || numeric.some(({prefix, min, max}) => {
   if (!message.startsWith(prefix)) return false;
   const digits = message.slice(prefix.length);
-  if (!/^(0|[1-9]\d{0,3})$/.test(digits)) return false;
+  if (!/^(0|[1-9]\d{0,6})$/.test(digits)) return false;
   const value = Number(digits);
   if (value < min || value > max) return false;
   if (prefix === 'v1|dock|summonShortcut|') return hostSummonShortcut(value);
+  if (prefix === 'v1|dynamicIsland|expandedLayout|') return hostExpandedLayout(value);
   return prefix !== 'v1|radial|shortcut|' || hostRadialShortcut(value);
 });
 
@@ -39,11 +46,36 @@ const hostAccepts = message => exact.has(message) || numeric.some(({prefix, min,
 function shortcutPredicate(cpp, pattern) {
   const body = cpp.match(pattern)[1].replace(/const (int|bool|unsigned) /g, 'const ')
     .replace('code / 256', 'Math.trunc(code / 256)');
-  return new Function('code', body);
+  return new Function('code', 'DoubleTapSummonShortcutBase', 'DoubleTapSummonKey', body);
 }
 const hostRadialShortcut = shortcutPredicate(source, /bool ValidRadialShortcut\(int code\) noexcept \{([\s\S]*?)\n\}/);
 const dockSource = readFileSync(new URL('../../core/dock/dock_model.cpp', import.meta.url), 'utf8');
-const hostSummonShortcut = shortcutPredicate(dockSource, /bool ValidSummonShortcut\(unsigned code\) noexcept \{([\s\S]*?)\n\}/);
+const summonPredicate = shortcutPredicate(dockSource, /bool ValidSummonShortcut\(unsigned code\) noexcept \{([\s\S]*?)\n\}/);
+const hostSummonShortcut = code => summonPredicate(code,dockBase,code=>code>=dockBase&&code<=dockMax?code-dockBase:0);
+// Independent model of the native layout decoder: validate permutation rank and
+// distinct nonzero slots (the actual native parser is also tested in C++).
+function hostExpandedLayout(code) {
+  const get=n=>layoutConstants.get(n);
+  if(code<0||code>get('ExpandedLayoutMaximum'))return false;
+  if(code>=get('ExpandedLayoutCountdownFiveOffset')){
+    let rank=code-get('ExpandedLayoutCountdownFiveOffset'),digits=[];
+    for(let i=4;i>=0;--i){const radix=7-i;digits.unshift(rank%radix);rank=Math.floor(rank/radix);}
+    const remaining=[0,1,2,3,4,5,6];
+    return rank===0&&digits.map(x=>remaining.splice(x,1)[0]).includes(6);
+  }
+  if(code>=get('ExpandedLayoutFiveOffset')&&code<get('ExpandedLayoutCountdownOffset'))return true;
+  const countdown=code>=get('ExpandedLayoutCountdownOffset'),clock=code>=get('ExpandedLayoutClockOffset')&&!countdown;
+  const base=countdown?8:clock?7:6;
+  if(countdown)code-=get('ExpandedLayoutCountdownOffset');
+  else if(clock)code-=get('ExpandedLayoutClockOffset');
+  const seen=new Set();
+  while(code){
+    const digit=code%base;code=Math.floor(code/base);
+    if(!digit||seen.size>=4||seen.has(digit))return false;
+    seen.add(digit);
+  }
+  return countdown?seen.has(7):!clock||seen.has(6);
+}
 
 const pageSends = parts => {
   const sent = [];
@@ -55,6 +87,7 @@ const toParts = message => message.split('|').slice(1)
 
 test('the C++ table was read', () => {
   assert.ok(exact.size > 100, `exact commands: ${exact.size}`);
+  assert.ok(numeric.some(x=>x.prefix==='v1|dock|summonShortcut|'&&x.max===dockMax));
   assert.ok(numeric.length >= 16, `numeric command ranges: ${numeric.length}`);
   for (const message of dropMessages) assert.ok(exact.has(message), message);
 });
@@ -71,14 +104,15 @@ test('numeric ranges agree at and beyond both ends', () => {
     // Per-style settings carry an extra word: v1|spectrum|blocks|barWidth|9.
     const words = prefix.split('|').slice(1, -1);
     if (words[0] === 'radial' || prefix === 'v1|dock|summonShortcut|') continue;  // checked value by value below
+    const asPageValue=value=>prefix.endsWith('|style|')?String(value):value;
     for (const value of [min, max]) {
-      const message=pageSends([...words, value]);
+      const message=pageSends([...words, asPageValue(value)]);
       if(prefix==='v1|dynamicIsland|expandedLayout|') {
         assert.equal(message!==null,validExpandedLayout(value),prefix+value);
         if(message!==null)assert.equal(hostAccepts(message),true,message);
       } else assert.equal(message,prefix+value,prefix+value);
     }
-    for (const value of [min - 1, max + 1]) assert.equal(pageSends([...words, value]), null, prefix + value);
+    for (const value of [min - 1, max + 1]) assert.equal(pageSends([...words, asPageValue(value)]), null, prefix + value);
   }
 });
 
@@ -90,8 +124,14 @@ test('radial shortcuts agree for every code', () => {
 });
 
 test('Dock summon shortcuts agree for every code', () => {
-  for (let code = -1; code <= 4096; ++code) {
+  for (let code = -1; code <= dockMax+1; ++code) {
     assert.equal(pageSends(['dock', 'summonShortcut', code]) !== null, hostAccepts(`v1|dock|summonShortcut|${code}`), String(code));
+  }
+});
+
+test('expanded layouts agree across the complete native code range', () => {
+  for(let code=-1;code<=layoutConstants.get('ExpandedLayoutMaximum')+1;++code){
+    assert.equal(pageSends(['dynamicIsland','expandedLayout',code])!==null,hostAccepts('v1|dynamicIsland|expandedLayout|'+code),String(code));
   }
 });
 
@@ -134,7 +174,7 @@ test('settings page controls use the host ranges', () => {
   const host = Object.fromEntries(numeric.map(({prefix, min, max}) => [prefix, [min, max]]));
   const found = [];
   const expect = (where, prefix, min, max) => found.push({where, prefix, actual: [Number(min), Number(max)]});
-  const dock = read('dock.js'), organizer = read('organizer.js'), minimize = read('minimize.js'),
+  const dock = read('dock.js'), organizer = read('organizer.js'),
     icons = read('desktop-icons.js'), controls = read('component-settings-commands.js');
   const dockKey = {'dock-icon-scale': 'iconScale', 'dock-bottom-offset': 'bottomOffset', 'dock-icon-spacing': 'iconSpacing',
     'dock-position-offset': 'positionOffset', 'dock-reflection-ratio': 'reflectionRatio', 'dock-reflection-transparency': 'reflectionTransparency',
@@ -154,14 +194,8 @@ test('settings page controls use the host ranges', () => {
     assert.ok(range,`organizer.js declares ${label} range`);
     expect(`organizer.js ${label}`, `v1|organizer|${key}|`, range[1], range[2]);
   }
-  for (const m of minimize.matchAll(/'(durationMs|unhideDurationMs)',(\d+),(\d+)\)/g))
-    expect(`minimize.js ${m[1]}`, `v1|minimize|${m[1]}|`, m[2], m[3]);
-  const duration = controls.match(/const min=key==='durationMs'\?(\d+):(\d+),max=key==='durationMs'\?(\d+):(\d+);/);
-  assert.ok(duration,'component number controller declares both duration limits');
-  expect('component durationMs', 'v1|minimize|durationMs|', duration[1], duration[3]);
-  expect('component unhideDurationMs', 'v1|minimize|unhideDurationMs|', duration[2], duration[4]);
   const delay = icons.match(/id="icons-delay" type="number" min="(\d+)" max="(\d+)"/);
   expect('desktop-icons.js delay', 'v1|icons|delay|', delay[1], delay[2]);
-  assert.ok(found.length >= 19, `controls found: ${found.length}`);
+  assert.ok(found.length >= 15, `controls found: ${found.length}`);
   for (const {where, prefix, actual} of found) assert.deepEqual(actual, host[prefix], `${where} (${prefix})`);
 });

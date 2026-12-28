@@ -5,6 +5,7 @@
 #include "platform/windows/local_settings_file_store.h"
 #include "platform/windows/lume_window_ids.h"
 #include "platform/windows/widget_ui/resource.h"
+#include "platform/windows/widget_ui/operation_warning_popup.h"
 #include <tlhelp32.h>
 #include <psapi.h>
 #include <filesystem>
@@ -141,6 +142,46 @@ struct Probe {
         if(menuDriver&&menuDriver->timedOut){menuDriver=nullptr;Check(false,"native menu keyboard driver deadline");return;}
         if(menuDriver&&menuDriver->clicked)menuDriver=nullptr;
         if(menuBusy)return;
+        if(mode==8){
+            if(stage==0&&app->ClockRunning()&&app->CalendarRunning()){
+                Check(!app->ManagerHandle(),"failure fixture starts with settings closed");
+                const auto blocked=std::filesystem::u8path(clockPath+".tmp");
+                std::filesystem::create_directory(blocked);
+                const auto owner=OwnWindow(L"LumeNativeDesktopClock");
+                Check(owner!=nullptr,"native clock exists before failed close");
+                SendMessageW(owner,WM_CLOSE,0,0);
+                std::filesystem::remove(blocked);
+                bool error=false;
+                for(const auto& message:messages)
+                    if(message.find(L"\"error\":\"save\"")!=std::wstring::npos)error=true;
+                Check(error&&app->ClockRunning(),"native close reports failed save and preserves clock");
+                const auto warning=OwnWindow(L"AyuOperationWarningPopup");
+                Check(warning&&IsWindowVisible(warning)&&GetWindow(warning,GW_OWNER)==nullptr&&
+                    (GetWindowLongPtrW(warning,GWL_EXSTYLE)&WS_EX_NOACTIVATE)&&
+                    SendMessageW(warning,WM_MOUSEACTIVATE,0,0)==MA_NOACTIVATE,
+                    "shared failure alert is an actual nonactivating unowned window");
+                const auto currentClock=OwnWindow(L"LumeNativeDesktopClock");
+                Check(!app->ManagerHandle()&&IsWindowEnabled(currentClock)&&IsWindowEnabled(app->CalendarHandle())&&
+                    platform::windows::DesktopOperationWarning().PreservedActivation()&&
+                    GetActiveWindow()!=warning&&GetFocus()!=warning,
+                    "clock, calendar and the active window remain independent while alert is open");
+                stage=1;at=GetTickCount64();
+            }else if(stage==1&&GetTickCount64()-at>=800){
+                const auto warning=OwnWindow(L"AyuOperationWarningPopup");
+                Check(warning&&app->CalendarRunning()&&app->ClockRunning()&&
+                    IsWindowEnabled(app->CalendarHandle()),"normal event loop and sibling components stay active while alert awaits dismissal");
+                const auto activeBefore=GetActiveWindow(),focusBefore=GetFocus(),foregroundBefore=GetForegroundWindow();
+                if(warning){RECT rc{};GetClientRect(warning,&rc);const auto dpi=GetDpiForWindow(warning);
+                    SendMessageW(warning,WM_LBUTTONUP,0,MAKELPARAM(rc.right-MulDiv(65,dpi,96),rc.bottom-MulDiv(34,dpi,96)));}
+                Check(!OwnWindow(L"AyuOperationWarningPopup")&&!app->ManagerHandle()&&
+                    GetActiveWindow()==activeBefore&&GetFocus()==focusBefore&&GetForegroundWindow()==foregroundBefore,
+                    "clicking OK neither opens settings nor changes activation or focus");
+                Check(IsWindowEnabled(app->CalendarHandle())&&app->CalendarRunning()&&app->ClockRunning(),
+                    "other components are responsive immediately after dismissal");
+                stage=2;app->Exit();
+            }
+            return;
+        }
         if(mode==6||mode==7){
             if(stage==0&&(mode==7||app->ManagerReady())){
                 const auto tray=OwnWindow(L"LumeNativeApplicationTray");
@@ -227,23 +268,26 @@ void Scenario(const std::filesystem::path& root,int mode){
     platform::windows::LocalSettingsFileStore files;calendar::CalendarPreferencesStore calendarStore(files);
     calendar::Preferences prefs;prefs.enabled=true;prefs.ActiveAppearance().material=calendar::Material::FrostedGlass;prefs.profiles[0]={20,20,600,400,true};
     const auto calendarPath=(dir/L"calendar-preferences.json").u8string();Check(calendarStore.Save(calendarPath,prefs),"seed isolated calendar");
-    settings::JsonSettingsCodec codec;settings::SettingsStore clockStore(files,codec);settings::SettingsSnapshot settings;settings.clock.enabled=mode==1||mode==4;
+    settings::JsonSettingsCodec codec;settings::SettingsStore clockStore(files,codec);settings::SettingsSnapshot settings;settings.clock.enabled=mode==1||mode==4||mode==8;
     settings.clock.profiles[1].x=321;settings.clock.profiles[1].y=123;
     const auto clockPath=(dir/L"ui-preferences.json").u8string();Check(clockStore.Save(clockPath,settings),"seed isolated clock");
     std::string calendarBefore;files.Read(calendarPath,calendarBefore);
     Probe probe;probe.mode=mode;probe.calendarPath=calendarPath;probe.clockPath=clockPath;probe.log.open(dir/L"lifecycle.jsonl");probe.deadline=GetTickCount64()+75000;
     DesktopApplicationOptions options;options.clockPreferencesPath=clockPath;options.calendarPreferencesPath=calendarPath;options.verification=true;
-    options.startHidden=mode==7;
+    options.startHidden=mode==7||mode==8;
+    options.verificationOperationWarning=mode==8;
+    options.verificationTraylessManagerLoop=true;
     options.onMessage=[&](const auto& value){probe.Message(value);};
     if(mode==2||mode==3)options.readyScript=L"chrome.webview.postMessage('v1|calendar|highlightColor')";
     DesktopApplication app(GetModuleHandleW(nullptr),std::move(options));probe.app=&app;
-    if(mode!=7)app.Open(ManagerPage::Calendar);
+    if(mode!=7&&mode!=8)app.Open(ManagerPage::Calendar);
     active=&probe;const auto timer=SetTimer(nullptr,0,40,Timer);Check(timer!=0,"start own lifecycle timer");
     const int result=app.Run();KillTimer(nullptr,timer);active=nullptr;
     MSG quit{};Check(!PeekMessageW(&quit,nullptr,WM_QUIT,WM_QUIT,PM_REMOVE),"application consumes its own quit before next independent instance");
     Check(result==0,"actual desktop application run exits cleanly");Check(!app.ClockRunning()&&!app.CalendarRunning()&&!app.ManagerHandle(),"all owned UI cleaned after run");
     if(mode<2)Check(probe.ready==3,"three manager open/close rounds completed");
     else if(mode==4)Check(probe.stage==3,"clock native menu editor reached tray exit");
+    else if(mode==8)Check(probe.stage==2,"native operation failure was tested while manager remained closed");
     else Check(probe.stage>=1,"real page protocol opened before close or exit");
     WaitChildren(probe);
     if(mode==1){const auto saved=clockStore.Load(clockPath);Check(saved.schemaVersion==3&&saved.clock.profiles[1].x==321&&saved.clock.profiles[1].y==123,"clock save retains unrelated schema3 theme profile fields");}

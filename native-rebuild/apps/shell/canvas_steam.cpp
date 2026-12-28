@@ -1,3 +1,4 @@
+#include "platform/windows/widget_ui/visual_frame_timer.h"
 #include "apps/shell/canvas_steam.h"
 #include "apps/shell/online_game_cover.h"
 #include "platform/windows/widget_ui/widget_hover_settings.h"
@@ -35,6 +36,8 @@ namespace hover_settings=platform::windows::widget_hover;
 namespace {
 namespace fs=std::filesystem;
 using Microsoft::WRL::ComPtr;
+using platform::windows::VisualFrameTimer;
+using platform::windows::VisualAnimationMilliseconds;
 using platform::windows::WidgetBitmap;
 using platform::windows::LocalSettingsFileStore;
 using platform::windows::OrganizerIconCache;
@@ -626,7 +629,7 @@ public:
 
         if(thumbCancel_)thumbCancel_->Cancel();if(thumbFuture_.valid())thumbFuture_.wait();
         artCache_.Stop();
-        if(hwnd_)KillTimer(hwnd_,motionTimer);
+        if(hwnd_)motionFrames_.Stop();
         if(scanWindow_){KillTimer(scanWindow_,pollTimer);KillTimer(scanWindow_,coverTimer);DestroyWindow(scanWindow_);scanWindow_=nullptr;}
         if(scan_.valid())scan_.wait();
         if(coverFuture_.valid())coverFuture_.wait();
@@ -634,13 +637,13 @@ public:
     void Running(HWND h,bool on)override{
         if(on){hwnd_=h;if(!scan_.valid()&&!loaded_)Begin();else Paint();}
         else{
-            if(hwnd_){KillTimer(hwnd_,motionTimer);if(GetCapture()==hwnd_)ReleaseCapture();}
+            if(hwnd_){motionFrames_.Stop();if(GetCapture()==hwnd_)ReleaseCapture();}
             hwnd_=nullptr;ResetInteraction();artCache_.Suspend();artWanted_.clear();artDirty_=false;if(singleCover_)ClearCover();
         }
     }
     void Visible(bool on)override{
         visible_=on;
-        if(!on){ResetInteraction();if(hwnd_)KillTimer(hwnd_,motionTimer);artCache_.Suspend();artWanted_.clear();artDirty_=false;}
+        if(!on){ResetInteraction();if(hwnd_)motionFrames_.Stop();artCache_.Suspend();artWanted_.clear();artDirty_=false;}
         else Paint();
     }
 
@@ -792,7 +795,7 @@ public:
         if(singleCover_)return CoverEvent(h,msg,w,l);
         const float ratio=96.f/std::max(96u,GetDpiForWindow(h));
         const float x=GET_X_LPARAM(l)*ratio,y=GET_Y_LPARAM(l)*ratio;
-        if(msg==WM_TIMER&&w==motionTimer){Tick();return 0;}
+        if(msg==WM_TIMER&&w==motionTimer){const auto frameDone=motionFrames_.FinishFrame();if(motionTimerActive_&&visible_)Tick();return 0;}
         if(msg==WM_MOUSEMOVE){
             // Moving onto an idle resize band should not start a lens that
             // shifts the very edge the user is trying to grab. Retain an
@@ -1103,7 +1106,7 @@ private:
     }
     void Paint(){if(host_.repaint)host_.repaint();}
     void Changed(){Paint();if(host_.notify)host_.notify();}
-    void ResetInteraction(){if(hwnd_&&motionTimerActive_)KillTimer(hwnd_,motionTimer);motionTimerActive_=false;shownDirty_=true;hover_=down_=over_=-1;drag_=false;motion_.clear();scales_.clear();for(auto& shift:rowShifts_)shift={};pointerTracked_=false;pointerRow_=anchorGame_=-1;rowOffset_=rowTarget_;rowVelocity_=0;rowScrolling_=remapPointer_=false;lastTick_=lastWheel_=0;lastWallTick_=0;coverHovered_=false;coverMotion_=0;}
+    void ResetInteraction(){if(hwnd_&&motionTimerActive_)motionFrames_.Stop();motionTimerActive_=false;shownDirty_=true;hover_=down_=over_=-1;drag_=false;motion_.clear();scales_.clear();for(auto& shift:rowShifts_)shift={};pointerTracked_=false;pointerRow_=anchorGame_=-1;rowOffset_=rowTarget_;rowVelocity_=0;rowScrolling_=remapPointer_=false;lastTick_=0;lastWheel_=0;lastWallTick_=0;coverHovered_=false;coverMotion_=0;}
     void ClearLibrary(){games_.clear();artCache_.Stop();artWanted_.clear();artDirty_=false;cards_.clear();shown_.clear();if(singleCover_){programSteamId_.clear();ClearCover();}detected_=false;rowOffset_=rowTarget_=0;ResetInteraction();}
     bool HasFolder(const fs::path& path)const{
         return std::any_of(folders_.begin(),folders_.end(),[&](const auto& item){return Same(fs::path(W(item)),path);});
@@ -1751,10 +1754,11 @@ private:
         const UINT dpi=GetDpiForWindow(h);const float scale=96.f/static_cast<float>(dpi?dpi:96);
         const float x=GET_X_LPARAM(l)*scale,y=GET_Y_LPARAM(l)*scale;
         if(msg==WM_TIMER&&w==motionTimer){
-            if(!hover_settings::Get(HoverScope()).item){StaticHover();KillTimer(h,motionTimer);motionTimerActive_=false;lastTick_=0;Paint();return 0;}
-            const auto now=GetTickCount64();const float ms=static_cast<float>(lastTick_?std::clamp(now-lastTick_,8ull,50ull):16ull);
+            const auto frameDone=motionFrames_.FinishFrame();if(!motionTimerActive_||!visible_)return 0;
+            if(!hover_settings::Get(HoverScope()).item){StaticHover();motionFrames_.Stop();motionTimerActive_=false;lastTick_=0;Paint();return 0;}
+            const auto now=VisualAnimationMilliseconds();const float ms=static_cast<float>(lastTick_?std::clamp(now-lastTick_,.5,50.):16.);
             lastTick_=now;const float target=coverHovered_?1.f:0.f;coverMotion_+=(target-coverMotion_)*(1.f-std::exp(-ms/50.f*hover_settings::Rate(HoverScope())));
-            if(std::abs(target-coverMotion_)<.015f){coverMotion_=target;if(hwnd_)KillTimer(hwnd_,motionTimer);motionTimerActive_=false;lastTick_=0;}
+            if(std::abs(target-coverMotion_)<.015f){coverMotion_=target;if(hwnd_)motionFrames_.Stop();motionTimerActive_=false;lastTick_=0;}
             Paint();return 0;
         }
         if(msg==WM_MOUSEMOVE){const bool next=Inside(coverHit_,x,y);if(next!=coverHovered_){coverHovered_=next;Animate();if(!hover_settings::Get(HoverScope()).item)Paint();}return {};}
@@ -1897,14 +1901,14 @@ private:
     void Animate(){
         if(!hover_settings::Get(HoverScope()).item){
             StaticHover();
-            if(singleCover_||!rowScrolling_){if(hwnd_&&motionTimerActive_)KillTimer(hwnd_,motionTimer);motionTimerActive_=false;lastTick_=0;lastWallTick_=0;return;}
+            if(singleCover_||!rowScrolling_){if(hwnd_&&motionTimerActive_)motionFrames_.Stop();motionTimerActive_=false;lastTick_=0;lastWallTick_=0;return;}
         }
         if(hwnd_&&visible_){
-            if(!lastTick_)lastTick_=GetTickCount64();
+            if(!lastTick_)lastTick_=VisualAnimationMilliseconds();
             if(lastWallTick_<=0)lastWallTick_=AnimationSeconds();
             // Resetting a Win32 timer on every pointer/wheel message delays
             // its next callback indefinitely during high-rate input.
-            if(!motionTimerActive_)motionTimerActive_=SetTimer(hwnd_,motionTimer,16,nullptr)!=0;
+            if(!motionTimerActive_)motionTimerActive_=motionFrames_.Start(hwnd_,motionTimer,16);
         }
     }
     void Tick(){
@@ -1950,7 +1954,7 @@ private:
             auto& q=motion_[card.index];const float target=card.index==hover_?1.f:0.f;q+=(target-q)*mix;
             if(std::abs(q-target)<.015f)q=target;else active=true;
         }
-        if(!active&&hwnd_){KillTimer(hwnd_,motionTimer);motionTimerActive_=false;lastWallTick_=0;lastTick_=0;}
+        if(!active&&hwnd_){motionFrames_.Stop();motionTimerActive_=false;lastWallTick_=0;lastTick_=0;}
         Paint();
     }
 
@@ -2072,7 +2076,8 @@ private:
     int hover_=-1,down_=-1,over_=-1,anchorGame_=-1,pointerRow_=-1,gridRows_=0,gridColumns_=0;float startX_=0,startY_=0;
     bool rowScrolling_=false,pointerTracked_=false,remapPointer_=false,shownDirty_=true,motionTimerActive_=false;
     float rowOffset_=0,rowTarget_=0,rowVelocity_=0,rowMax_=0,rowStride_=0,rowViewport_=0,rowCardWidth_=0,rowCardHeight_=0,pointerX_=0,pointerY_=0,anchorRest_=0,wallMaxScale_=1.32f,wallRowPitch_=0,wallBodySpace_=0;
-    ULONGLONG lastWheel_=0,lastTick_=0;double lastWallTick_=0;
+    VisualFrameTimer motionFrames_;
+    ULONGLONG lastWheel_=0;double lastTick_=0,lastWallTick_=0;
     std::string selectedId_,customCover_,programPath_,programSteamId_,singleOnlineSelection_;ProgramInfo program_;std::wstring programTitle_;fs::path programPortrait_,programLandscape_,programSteamPortrait_,programSteamLandscape_;std::map<std::string,std::string> aliases_,wallCovers_,localPrograms_;unsigned importAdded_=0,importSkipped_=0;std::vector<fs::path> folderCandidates_;std::vector<std::string> folderCandidateNames_;std::set<std::string> wallCoverAvailable_,onlineCoverIds_;
     std::function<void(const std::string&)> launchOverride_;std::function<std::wstring(HWND)> pickOverride_,programPickOverride_,folderPickOverride_;
     online_game_cover::Transport onlineTransport_;bool failGameWriteForTest_=false;std::wstring downloadsForTest_;std::future<OnlineResult> onlineFuture_;std::future<ThumbResult> thumbFuture_;std::shared_ptr<online_game_cover::CancelSignal> thumbCancel_;unsigned thumbEpoch_=0;std::map<std::string,Thumbnail> onlineThumbs_;

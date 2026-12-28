@@ -3,6 +3,7 @@
 #include "platform/windows/organizer/organizer_icons.h"
 #include "platform/windows/organizer/organizer_view.h"
 #include "platform/windows/widget_ui/LumeWidgetMenu.h"
+#include "platform/windows/widget_ui/operation_warning_popup.h"
 #include <shlobj.h>
 #include <shobjidl.h>
 #include <filesystem>
@@ -79,7 +80,8 @@ void Tab(shell::OrganizerSession& session,std::size_t index){
     SendMessageW(hwnd,WM_LBUTTONDOWN,0,point);SendMessageW(hwnd,WM_LBUTTONUP,0,point);Pump();
 }
 }
-int main(){
+int main(int argc,char** argv){
+    if(argc==2&&std::string(argv[1])=="--hold-archive-exe"){Sleep(6000);return 0;}
     Check(SUCCEEDED(CoInitializeEx(nullptr,COINIT_APARTMENTTHREADED)),"COM");
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     wchar_t executable[32768]{};GetModuleFileNameW(nullptr,executable,32768);
@@ -257,9 +259,9 @@ int main(){
         // Independent small real Desktop and archive roots, never the user's Desktop.
         const auto dragRoot=fixture/L"DragRestore",dragDesk=dragRoot/L"Desktop",dragArchive=dragRoot/L"Archive";
         std::filesystem::create_directories(dragDesk);
-        Files dragFiles;unsigned failures=0;
+        Files dragFiles;unsigned failures=0;std::wstring lastFailure;
         shell::OrganizerSession session(GetModuleHandleW(nullptr),"restore-drag.json",
-            [&](const auto&,bool failed){if(failed)++failures;},[]{},&dragFiles,{},{},true,{dragDesk.wstring()});
+            [&](const auto& message,bool failed){if(failed){++failures;lastFailure=message;}},[]{},&dragFiles,{},{},true,{dragDesk.wstring()});
         Check(session.Restore()&&session.HandlePage(ui::PageCommand::OrganizerEnable).has_value(),"enable isolated desktop drag-restore fixture");
         Check(session.SetArchiveDirectory(dragArchive.wstring()),"choose isolated drag-restore archive");
         session.SetDesktopProbeForTest([](POINT){return true;});
@@ -300,8 +302,60 @@ int main(){
             SendMessageW(hwnd,WM_MOUSEMOVE,MK_LBUTTON,MAKELPARAM(-40,-40));
             SendMessageW(hwnd,WM_LBUTTONUP,0,MAKELPARAM(-40,-40));Pump();
         };
+        // A real locked managed file must remain in place and report a
+        // restore-specific error, not a misleading missing archive directory.
+        const HANDLE locked=CreateFileW(archivedExe.c_str(),GENERIC_READ,FILE_SHARE_READ|FILE_SHARE_WRITE,
+            nullptr,OPEN_EXISTING,FILE_ATTRIBUTE_NORMAL,nullptr);
+        Check(locked!=INVALID_HANDLE_VALUE,"hold archived executable open without delete sharing");
+        const auto previousFailures=failures;
+        session.SetRestoreWarningForTest(true);
+        drag(originalPoint);
+        const auto warning=DesktopOperationWarning().Handle();
+        Check(warning&&IsWindowVisible(warning)&&IsWindowEnabled(hwnd)&&
+            GetWindow(warning,GW_OWNER)==nullptr&&
+            (GetWindowLongPtrW(warning,GWL_EXSTYLE)&WS_EX_NOACTIVATE)&&
+            SendMessageW(warning,WM_MOUSEACTIVATE,0,0)==MA_NOACTIVATE,
+            "actual restore failure opens only an unowned nonactivating warning");
+        Check(DesktopOperationWarning().PreservedActivation()&&GetActiveWindow()!=warning&&GetFocus()!=warning,
+            "warning does not change native thread or foreground activation when shown");
+        const auto activeBefore=GetActiveWindow(),focusBefore=GetFocus(),foregroundBefore=GetForegroundWindow();
+        RECT warningRect{};GetClientRect(warning,&warningRect);const auto warningDpi=GetDpiForWindow(warning);
+        SendMessageW(warning,WM_LBUTTONUP,0,MAKELPARAM(warningRect.right-MulDiv(65,warningDpi,96),warningRect.bottom-MulDiv(34,warningDpi,96)));
+        Check(!DesktopOperationWarning().Handle()&&IsWindowEnabled(hwnd)&&GetActiveWindow()==activeBefore&&
+            GetFocus()==focusBefore&&GetForegroundWindow()==foregroundBefore,
+            "clicking OK on restore warning does not disable or activate the organizer");
+        session.SetRestoreWarningForTest(false);
+        Check(failures>previousFailures&&lastFailure.find(L"\"error\":\"restore-in-use\"")!=std::wstring::npos,
+            "locked archive item produces specific in-use warning");
+        Check(bytes(archivedExe)==expectedExe&&!std::filesystem::exists(exe)&&selectedPath(exe.filename())==archivedExe,
+            "locked item stays in archive without partial desktop copy");
+        CloseHandle(locked);
+        // A real running executable's path, not its shortcut target, identifies
+        // program-in-use failures. Only the private fixture process is started.
+        const auto activeFile=archivedExe.parent_path()/L"RunningFixture.exe";
+        std::filesystem::copy_file(executable,activeFile);
+        Check(session.AddPaths({activeFile.u8string()}),"track private running executable");
+        STARTUPINFOW si{};si.cb=sizeof(si);PROCESS_INFORMATION pi{};
+        auto command=L"\""+activeFile.wstring()+L"\" --hold-archive-exe";
+        Check(CreateProcessW(activeFile.c_str(),command.data(),nullptr,nullptr,FALSE,CREATE_NO_WINDOW,nullptr,nullptr,&si,&pi)!=FALSE,
+            "start private archived executable");
+        CloseHandle(pi.hThread);
+        const HANDLE hold=CreateFileW(activeFile.c_str(),GENERIC_READ,FILE_SHARE_READ|FILE_SHARE_WRITE,
+            nullptr,OPEN_EXISTING,FILE_ATTRIBUTE_NORMAL,nullptr);
+        Check(hold!=INVALID_HANDLE_VALUE,"hold private executable's running file");
+        drag(itemPoint(activeFile.filename()));
+        Check(lastFailure.find(L"\"error\":\"restore-in-use\"")!=std::wstring::npos&&
+            WaitForSingleObject(pi.hProcess,0)==WAIT_TIMEOUT&&std::filesystem::exists(activeFile)&&
+            !std::filesystem::exists(dragDesk/activeFile.filename()),
+            "running executable is preserved and remains running");
+        CloseHandle(hold);
+        Check(WaitForSingleObject(pi.hProcess,9000)==WAIT_OBJECT_0,"private application exits naturally");
+        CloseHandle(pi.hProcess);
+        drag(itemPoint(activeFile.filename()));
+        Check(std::filesystem::exists(dragDesk/activeFile.filename())&&!std::filesystem::exists(activeFile),
+            "same executable restores normally once exited");
         // Save failure rolls back the physical move and reference.
-        dragFiles.fail=true;drag(originalPoint);dragFiles.fail=false;
+        dragFiles.fail=true;drag(itemPoint(exe.filename()));dragFiles.fail=false;
         Check(bytes(archivedExe)==expectedExe&&!std::filesystem::exists(exe)&&selectedPath(exe.filename())==archivedExe,
             "failed settings commit returns payload to archive and preserves reference");
         const auto first=itemPoint(exe.filename()),second=itemPoint(lnk.filename());
@@ -339,6 +393,7 @@ int main(){
         Check(bytes(archivedCollision)=="archive conflict bytes"&&bytes(desktopCollision)=="existing target bytes"&&
             selectedPath(archivedCollision.filename())==archivedCollision,
             "same-name conflict does not overwrite either file or remove the archive reference");
+        Check(lastFailure.find(L"\"error\":\"restore\"")!=std::wstring::npos,"name collision is not classified as a running file");
         // Force a desktop refresh just before the conflicting file is removed.
         organizer::DesktopSnapshot collisionSnapshot;collisionSnapshot.complete=true;
         collisionSnapshot.entries.push_back({{"12345678-1234-4234-8234-123456781236",desktopCollision.u8string(),{},organizer::ItemKind::File},true});

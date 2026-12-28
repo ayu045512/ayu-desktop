@@ -1,3 +1,4 @@
+#include "platform/windows/widget_ui/visual_frame_timer.h"
 #include <winsock2.h>
 #include "platform/windows/widget_ui/widget_hover_settings.h"
 #include <ws2tcpip.h>
@@ -37,6 +38,8 @@ namespace lume::shell {
 namespace hover_settings=platform::windows::widget_hover;
 namespace {
 using Microsoft::WRL::ComPtr;
+using platform::windows::VisualFrameTimer;
+using platform::windows::VisualAnimationMilliseconds;
 using platform::windows::WindowsTheme;
 enum class Kind : unsigned {
     Recycle, Bluetooth, Wifi, Volume, Battery, Brightness, Network, Settings,
@@ -744,7 +747,7 @@ public:
         if(visible_&&hwnd_&&worker_)SetTimer(hwnd_,kTimer,1000,nullptr);
     }
     void SuspendHost(HWND)override{
-        if(hwnd_){if(IsWindow(hwnd_)){KillTimer(hwnd_,kTimer);KillTimer(hwnd_,kHoverTimer);if(GetCapture()==hwnd_)ReleaseCapture();}}
+        if(hwnd_){if(IsWindow(hwnd_)){KillTimer(hwnd_,kTimer);hoverFrames_.Stop();if(GetCapture()==hwnd_)ReleaseCapture();}}
         hwnd_=nullptr;visible_=false;suspendedForHost_=true;hover_=pressed_=-1;hoverAction_=pressedAction_=0;
         slideAction_=0;slidePercent_=-1;buttons_.fill({});lift_.fill(0);hoverTick_=0;
         // Keep the existing sampler paused across a shell replacement. A slow
@@ -760,13 +763,13 @@ public:
         }
         if(hwnd_){
             if(on&&worker_)SetTimer(hwnd_,kTimer,1000,nullptr);
-            else {KillTimer(hwnd_,kTimer);KillTimer(hwnd_,kHoverTimer);}
+            else {KillTimer(hwnd_,kTimer);hoverFrames_.Stop();}
         }
         if(!on){hover_=pressed_=-1;hoverAction_=pressedAction_=0;slideAction_=0;slidePercent_=-1;lift_.fill(0);hoverTick_=0;}
     }
     std::optional<LRESULT> Event(HWND hwnd,UINT message,WPARAM w,LPARAM l) override{
         if(message==WM_TIMER&&w==kHoverTimer){
-            StepHover(hwnd);
+            const auto frameDone=hoverFrames_.FinishFrame();if(hoverFrames_.Active())StepHover(hwnd);
             return 0;
         }
         if(message==WM_TIMER&&w==kTimer){
@@ -1023,19 +1026,19 @@ private:
         return pressed_==index?.35f:hover_==index?1.f:0.f;
     }
     void AnimateHover(HWND hwnd){
-        if(!hover_settings::Get(HoverScope()).item||!visible_||!hwnd||(!hoverTick_&&!SetTimer(hwnd,kHoverTimer,16,nullptr))){
-            if(hwnd)KillTimer(hwnd,kHoverTimer);
+        if(!hover_settings::Get(HoverScope()).item||!visible_||!hwnd||(!hoverTick_&&!hoverFrames_.Start(hwnd,kHoverTimer,16))){
+            if(hwnd)hoverFrames_.Stop();
             for(std::size_t i=0;i<lift_.size();++i)lift_[i]=Target(i);
             hoverTick_=0;Paint();return;
         }
-        if(!hoverTick_)hoverTick_=GetTickCount64();
+        if(!hoverTick_)hoverTick_=VisualAnimationMilliseconds();
         StepHover(hwnd);
     }
-    void StepHover(HWND hwnd){
-        if(!visible_){KillTimer(hwnd,kHoverTimer);hoverTick_=0;return;}
-        if(!hover_settings::Get(HoverScope()).item){KillTimer(hwnd,kHoverTimer);hoverTick_=0;for(std::size_t i=0;i<lift_.size();++i)lift_[i]=Target(i);Paint();return;}
-        const auto now=GetTickCount64();
-        const auto elapsed=std::clamp(now-hoverTick_,8ull,48ull);
+    void StepHover(HWND /*hwnd*/){
+        if(!visible_){hoverFrames_.Stop();hoverTick_=0;return;}
+        if(!hover_settings::Get(HoverScope()).item){hoverFrames_.Stop();hoverTick_=0;for(std::size_t i=0;i<lift_.size();++i)lift_[i]=Target(i);Paint();return;}
+        const auto now=VisualAnimationMilliseconds();
+        const auto elapsed=std::clamp(now-hoverTick_,.5,48.);
         hoverTick_=now;
         const float mix=1.f-std::exp(-static_cast<float>(elapsed)/40.f*hover_settings::Rate(HoverScope()));
         bool moving=false;
@@ -1046,7 +1049,7 @@ private:
             else moving=true;
         }
         Paint();
-        if(!moving){KillTimer(hwnd,kHoverTimer);hoverTick_=0;}
+        if(!moving){hoverFrames_.Stop();hoverTick_=0;}
     }
     void Paint(){if(host_.repaint)host_.repaint();}
     void Request(){
@@ -1055,7 +1058,7 @@ private:
         worker_->cv.notify_one();
     }
     void Stop(){
-        suspendedForHost_=false;if(hwnd_){KillTimer(hwnd_,kTimer);KillTimer(hwnd_,kHoverTimer);}
+        suspendedForHost_=false;if(hwnd_){KillTimer(hwnd_,kTimer);hoverFrames_.Stop();}
         hwnd_=nullptr;hover_=pressed_=-1;hoverAction_=pressedAction_=0;slideAction_=0;slidePercent_=-1;buttons_.fill({});lift_.fill(0);hoverTick_=0;
         if(worker_){
             {std::lock_guard<std::mutex> lock(worker_->mutex);worker_->stopped=true;worker_->active=false;}
@@ -1075,7 +1078,7 @@ private:
             // Style shape may change while the mouse is down. No stale slot
             // should be activated, dragged or sampled after the change.
             if(hwnd_&&GetCapture()==hwnd_)ReleaseCapture();
-            if(hwnd_)KillTimer(hwnd_,kHoverTimer);
+            if(hwnd_)hoverFrames_.Stop();
             hover_=pressed_=-1;lift_.fill(0);hoverTick_=0;cells_.fill({});
             lastWidth_=lastHeight_=0;
         }
@@ -1121,7 +1124,7 @@ private:
     int hoverAction_=0,pressedAction_=0,slideAction_=0,slidePercent_=-1;
     POINT pressPoint_{};bool pressDouble_=false;
     std::array<float,3> lift_{};
-    ULONGLONG hoverTick_=0;
+    VisualFrameTimer hoverFrames_;double hoverTick_=0;
     std::shared_ptr<WorkerState> worker_;
     HWND hwnd_=nullptr;
     bool visible_=false,suspendedForHost_=false;

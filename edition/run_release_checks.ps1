@@ -18,8 +18,14 @@ $names = @(
     'lume-organizer-collapse-test',
     'lume-radial-window-test',
     'lume-dock-model-test',
+    'lume-dock-context-menu-test',
+    'lume-desktop-dock-settings-test',
+    'lume-operation-failure-navigation-test',
     'lume-frame-clock-test',
     'lume-dock-application-layer-test',
+    'lume-dock-taskbar-modes-test',
+    'lume-taskbar-handoff-recovery-test',
+    'lume-dock-interaction-test',
     'lume-launchpad-collection-test',
     'lume-ui-integrity-test',
     'lume-diagnostic-report-test',
@@ -57,7 +63,9 @@ $names = @(
     'lume-window-layer-policy-test',
     'lume-desktop-card-hover-test',
     'lume-organizer-motion-test',
-    'lume-weather-session-test'
+    'lume-weather-session-test',
+    'lume-spectrum-capture-test',
+    'lume-spectrum-session-test'
 )
 $raw = & ctest --test-dir $build --show-only=json-v1
 if ($LASTEXITCODE -ne 0) { throw 'CTest discovery failed' }
@@ -70,6 +78,10 @@ if ($LASTEXITCODE -ne 0) { throw 'CTest release gate failed' }
 if ($LASTEXITCODE -ne 0) { throw 'Messenger routing fixture failed' }
 & (Join-Path $build 'lume-dock-interaction-test.exe') --restore-only
 if ($LASTEXITCODE -ne 0) { throw 'Window restore fixture failed' }
+& (Join-Path $build 'lume-dock-interaction-test.exe') --packaged-resolver
+if ($LASTEXITCODE -ne 0) { throw 'Packaged application resolver fixture failed' }
+& (Join-Path $build 'lume-dock-context-menu-test.exe') --toggle-animation-latency
+if ($LASTEXITCODE -ne 0) { throw 'Retired Genie legacy configuration toggle fixture failed' }
 Write-Host 'PASS: automated release checks'
 
 

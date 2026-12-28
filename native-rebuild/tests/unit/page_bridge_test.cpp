@@ -61,11 +61,7 @@ void TestExactVersionedCommands() {
            ParsePageCommand(L"v1|dock|summonShortcut|4096") == PageCommand::Invalid,
            "reserved and out-of-range Dock summon shortcuts are rejected");
     for (const auto* message : {L"v1|taskbar|enabled|true",L"v1|taskbar|transparent|false",
-        L"v1|taskbar|autoHide|true",L"v1|taskbar|hideBehavior|auto-hide",L"v1|taskbar|hideBehavior|fully-hidden",L"v1|taskbar|reset",L"v1|minimize|enabled|true",
-        L"v1|minimize|restore|false",L"v1|minimize|launch|true",L"v1|minimize|multiMonitor|false",
-        L"v1|minimize|unhideTaskbar|true",L"v1|minimize|durationMs|50",L"v1|minimize|durationMs|2000",
-        L"v1|minimize|unhideDurationMs|0",L"v1|minimize|unhideDurationMs|5000",
-        L"v1|minimize|engine|modern",L"v1|minimize|engine|classic",L"v1|minimize|reset"}) {
+        L"v1|taskbar|autoHide|true",L"v1|taskbar|hideBehavior|auto-hide",L"v1|taskbar|hideBehavior|fully-hidden",L"v1|taskbar|reset"}) {
         Expect(ParsePageCommand(message)!=PageCommand::Invalid,"system feature production protocol");
         Expect(ParsePageCommand(std::wstring(message)+L"|extra")==PageCommand::Invalid,
                "system feature rejects additional payload");
@@ -76,26 +72,9 @@ void TestExactVersionedCommands() {
         L"v1|taskbar|hideBehavior|hidden",L"v1|taskbar|hideBehavior|true",L"v1|taskbar|hideBehavior|fully-hidden|extra",
         L"v1|taskbar|enabled|True",L"v1|taskbar|transparent|1",L"v1|minimize|engine|Modern"})
         Expect(ParsePageCommand(message)==PageCommand::Invalid,"system feature rejects invalid and noncanonical settings");
-    for(const int duration:{50,450,2000}) {
-        const auto command=ParsePageCommand(L"v1|minimize|durationMs|"+std::to_wstring(duration));
-        const auto next=lume::ui::MinimizePreferencesForPage(command,{});
-        Expect(next&&next->durationMs==duration,"bounded duration reaches only its own settings field");
-        Expect(!lume::ui::TaskbarPreferencesForPage(command,{}),"animation command cannot mutate taskbar");
-    }
-    for(const int duration:{0,450,5000}) {
-        const auto command=ParsePageCommand(L"v1|minimize|unhideDurationMs|"+std::to_wstring(duration));
-        const auto next=lume::ui::MinimizePreferencesForPage(command,{});
-        Expect(next&&next->unhideDurationMs==duration&&next->durationMs==450,"unhide and animation durations remain independent");
-    }
-    lume::minimize_animation::Preferences animation;
-    animation.enabled=true;
-    animation.engine=lume::minimize_animation::Engine::Classic;
-    animation.durationMs=780;
-    animation.restore=false;
-    const auto animationReset=lume::ui::MinimizePreferencesForPage(ParsePageCommand(L"v1|minimize|reset"),animation);
-    Expect(animationReset&&animationReset->enabled&&animationReset->engine==animation.engine&&
-           animationReset->durationMs==450&&animationReset->restore,
-           "animation reset keeps the selected engine and restores its parameters");
+    for (const auto* retired : {L"v1|minimize|enabled|true",L"v1|minimize|durationMs|400",
+        L"v1|minimize|reset",L"v1|dock|animation|true"})
+        Expect(ParsePageCommand(retired)==PageCommand::Invalid,"retired Genie commands rejected");
     const auto taskbar=lume::ui::TaskbarPreferencesForPage(ParsePageCommand(L"v1|taskbar|transparent|false"),{});
     Expect(taskbar&&!taskbar->transparentTaskbar&&!taskbar->autoHideTaskbar&&!taskbar->enabled,
            "taskbar appearance setting does not implicitly enable the module or alter auto-hide");

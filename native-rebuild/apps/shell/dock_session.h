@@ -5,7 +5,6 @@
 #include "core/ui/page_bridge.h"
 #include "platform/windows/widget_ui/widget_canvas.h"
 #include "platform/windows/display_monitors.h"
-#include "platform/windows/minimize_animation/minimize_animation_runtime.h"
 #include "platform/windows/organizer/dock_shell_menu.h"
 #include <windows.h>
 #include <functional>
@@ -26,11 +25,11 @@ struct DockSessionOptions {
     std::function<std::optional<NowPlaying>()> nowPlaying;
     std::function<std::vector<platform::windows::DisplayMonitor>()> monitors;
     std::function<HWND()> managerWindow;
-    platform::windows::MinimizeAnimationScope animationScope;
     std::function<bool(HWND, POINT, const std::wstring&, platform::windows::DockShellMenuOptions, HWND, UINT_PTR)> shellContextMenu;
     std::function<UINT(UINT, INPUT*, int)> sendStartInput;
     std::function<void(POINT)> openNotificationAreaForTest;
     OrganizerSession* organizer=nullptr;
+    std::function<std::vector<dock::RunningApp>()> verificationRunningApps; // deterministic settings fixture only
 };
 // The Dock bar and its launchpad: pinned and running programs, the Lume
 // manager, and a searchable grid of desktop items plus user-added paths.

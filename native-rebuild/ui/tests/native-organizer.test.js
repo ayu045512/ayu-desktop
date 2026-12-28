@@ -274,3 +274,21 @@ test('organizer switch immediately shows the requested direction, then settles o
     }
   }
 });
+
+test('restore failures preserve the current page and distinguish occupied files from archive selection errors',()=>{
+  const before=initialState();
+  for(const error of ['restore-in-use','restore','archive','auto-archive']){
+    const host=message({enabled:true,running:true,error,loadStatus:'loaded'});
+    assert.equal(validHostMessage(host),true);
+    const state=reduce(before,{type:'host',message:host});
+    assert.equal(state.page,before.page);
+    assert.equal(state.organizerError,error);
+    setLanguage('en');
+    const status=organizerStatus(state);
+    if(error==='restore-in-use')assert.match(status,/file is in use/i);
+    if(error==='restore')assert.match(status,/could not be restored/i);
+    if(error==='restore'||error==='restore-in-use')assert.equal(organizerNotice(state,{previousStatus:'idle'}),null);
+    if(error==='archive')assert.match(status,/archive directory/i);
+    setLanguage('zh-CN');
+  }
+});

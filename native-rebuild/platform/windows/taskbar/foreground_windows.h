@@ -75,8 +75,8 @@ inline HWND BackgroundMaximized(HMONITOR monitor,const MONITORINFO& info,HWND fo
         }
         const bool zoomed=IsZoomed(app)!=FALSE;
         const bool full=TrueFullscreen(app,bounds,data.info->rcMonitor);
-        // Normal foreground layouts keep their original policy. In a transient
-        // foreground gap, a still-visible fullscreen game must remain protected.
+        // Candidate order is the current Z order. Fullscreen is considered
+        // only for callers that request it; a lower maximized app cannot win.
         if(full){
             if(!data.fullscreen)return TRUE;
         }else if(!data.maximized||game||(!zoomed&&!FillsWorkArea(app,bounds,data.info->rcWork)))return TRUE;
@@ -142,8 +142,15 @@ inline taskbar::DockOwner NativeHandoff(HWND active,bool native,taskbar::DockOwn
     const bool zoomed=IsZoomed(app)!=FALSE;
     if(TrueFullscreen(app,bounds,info.rcMonitor,true))return Owner::Fullscreen;
     if(native&&(zoomed||FillsWorkArea(app,bounds,info.rcWork)))return Owner::Windows;
-    if(native&&BackgroundMaximized(monitor,info,active,desktop_level::IsDesktopWidget,host))
-        return Owner::Windows;
+    // The topmost relevant large window on this monitor owns the policy.
+    // Do not skip a fullscreen game to select a maximized window underneath.
+    // A genuine foreground/upper maximized app still keeps Explorer resident.
+    if(const auto background=BackgroundMaximized(monitor,info,active,desktop_level::IsDesktopWidget,host,true,true)){
+        const auto backgroundBounds=VisibleBounds(background);
+        if(capture_overlay::Matches(background,backgroundBounds,info.rcMonitor))return hold;
+        if(TrueFullscreen(background,backgroundBounds,info.rcMonitor))return Owner::Fullscreen;
+        if(native)return Owner::Windows;
+    }
     if(GetWindowLongPtrW(active,GWL_EXSTYLE)&(WS_EX_TOOLWINDOW|WS_EX_NOACTIVATE))return RecoverTransientFocus(active,native,hold,host);
     return Owner::Dock;
 }

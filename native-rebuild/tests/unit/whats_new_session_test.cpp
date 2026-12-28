@@ -39,7 +39,7 @@ void Memory(){
     for(const auto ch:*note){Check(ch<=0x7f,"wire is ASCII");encoded+=static_cast<char>(ch);}
     const auto json=nlohmann::json::parse(encoded);
     Check(json["type"]=="whats-new-state"&&json["release"]=="1.0.1.2"&&json["displayVersion"]=="1.0.1"&&
-        json["bullets"]["en"].size()==6&&json["bullets"]["zh-CN"].size()==6&&json["bullets"]["zh-TW"].size()==6,
+        json["bullets"]["en"].size()==10&&json["bullets"]["zh-CN"].size()==10&&json["bullets"]["zh-TW"].size()==10,
         "message contains fixed localized notes and exact version identity");
     Check(!upgrade.Acknowledge("1.0.1.1")&&!upgrade.Acknowledge("1.0.1.3")&&upgrade.Pending(),
         "mismatched or stale ack never suppresses this release");
@@ -70,44 +70,51 @@ void Memory(){
 }
 void CurrentCandidate(){
     // Real default release from application_settings, not a hand-supplied
-    // fake version: users upgrading preview.5 still see preview.6 exactly once.
-    Check(std::string(lume::application_settings::CurrentRelease)=="1.0.1.6","current candidate identity");
+    // fake version: users upgrading 1.0.1-preview.6 see 1.0.2-preview.1 exactly once.
+    Check(std::string(lume::application_settings::CurrentRelease)=="1.0.2.1","current candidate identity");
     Files installed;
-    installed.values[path]=R"({"version":1,"seen":"1.0.1.5"})";
+    installed.values[path]=R"({"version":1,"seen":"1.0.1.6"})";
     WhatsNewSession upgraded(path,true,&installed);
     const auto note=upgraded.Pending();
-    Check(note.has_value(),"fifth candidate upgrades to sixth with one notice");
+    Check(note.has_value(),"prior candidate upgrades to 1.0.2 with one notice");
     std::string wire;wire.reserve(note->size());
     for(const auto ch:*note){Check(ch<=0x7f,"current message wire is ASCII");wire+=static_cast<char>(ch);}
     const auto json=nlohmann::json::parse(wire);
-    Check(json["release"]=="1.0.1.6"&&json["displayVersion"]=="1.0.1"&&json["bullets"]["en"].size()==6,
-        "notice identifies sixth candidate while retaining public display version");
-    Check(!upgraded.Acknowledge("1.0.1.5")&&upgraded.Pending().has_value(),"old receipt cannot acknowledge current notes");
-    Check(upgraded.Acknowledge("1.0.1.6")&&!upgraded.Pending(),"current dismissal stores only the new receipt");
+    Check(json["release"]=="1.0.2.1"&&json["displayVersion"]=="1.0.2"&&json["bullets"]["en"].size()==10,
+        "notice identifies 1.0.2 candidate while retaining public display version");
+    Check(json["bullets"]["zh-CN"].size()==10&&json["bullets"]["zh-TW"].size()==10&&
+        json["bullets"]["en"][3].get<std::string>().find("smaller foreground windows")!=std::string::npos&&
+        json["bullets"]["en"][4].get<std::string>().find("Alt")!=std::string::npos&&
+        json["bullets"]["en"][5].get<std::string>().find("external games")!=std::string::npos&&
+        json["bullets"]["en"][7].get<std::string>().find("without opening settings")!=std::string::npos&&
+        json["bullets"]["en"][8].get<std::string>().find("usage guide")!=std::string::npos,
+        "all latest fixes and expanded guide are present in the localized update notice");
+    Check(!upgraded.Acknowledge("1.0.1.6")&&upgraded.Pending().has_value(),"old receipt cannot acknowledge current notes");
+    Check(upgraded.Acknowledge("1.0.2.1")&&!upgraded.Pending(),"current dismissal stores only the new receipt");
     const auto saved=installed.values[path];
-    Check(nlohmann::json::parse(saved)["seen"]=="1.0.1.6","exact current receipt");
+    Check(nlohmann::json::parse(saved)["seen"]=="1.0.2.1","exact current receipt");
     WhatsNewSession nextStart(path,true,&installed);
-    Check(!nextStart.Pending(),"sixth candidate stays quiet on later manager restarts");
-    WhatsNewSession previous(path,true,&installed,"1.0.1.5");
-    Check(!previous.Pending()&&installed.values[path]==saved,"same display-version rollback preserves sixth receipt");
+    Check(!nextStart.Pending(),"1.0.2 candidate stays quiet on later manager restarts");
+    WhatsNewSession previous(path,true,&installed,"1.0.1.6");
+    Check(!previous.Pending()&&installed.values[path]==saved,"cross-version rollback preserves new receipt");
     Files fresh;
     WhatsNewSession first(path,false,&fresh);
-    Check(!first.Pending()&&nlohmann::json::parse(fresh.values[path])["seen"]=="1.0.1.6",
+    Check(!first.Pending()&&nlohmann::json::parse(fresh.values[path])["seen"]=="1.0.2.1",
         "clean install records actual current candidate without a notice");
 }
 void Disk(const std::filesystem::path& directory){
     const auto marker=(directory/L"whats-new-probe.json");
     Check(!std::filesystem::exists(marker),"isolated disk fixture only");
     const auto key=marker.u8string();
-    {WhatsNewSession upgrade(key,true,nullptr,"1.0.1.5");
-     Check(upgrade.Pending().has_value()&&upgrade.Acknowledge("1.0.1.5"),"real local file acknowledgment");}
-    {WhatsNewSession restart(key,true,nullptr,"1.0.1.5");
+    {WhatsNewSession upgrade(key,true,nullptr,"1.0.1.6");
+     Check(upgrade.Pending().has_value()&&upgrade.Acknowledge("1.0.1.6"),"real local file acknowledgment");}
+    {WhatsNewSession restart(key,true,nullptr,"1.0.1.6");
      Check(!restart.Pending(),"real local file remembers across object lifetimes");}
     {WhatsNewSession upgrade(key,true);
-     Check(upgrade.Pending().has_value()&&upgrade.Acknowledge("1.0.1.6"),"real prior receipt upgrades to actual sixth candidate");}
+     Check(upgrade.Pending().has_value()&&upgrade.Acknowledge("1.0.2.1"),"real prior receipt upgrades to actual 1.0.2 candidate");}
     {WhatsNewSession restarted(key,true);
      Check(!restarted.Pending(),"current real receipt stays quiet after restart");}
-    {WhatsNewSession rolledBack(key,true,nullptr,"1.0.1.5");
+    {WhatsNewSession rolledBack(key,true,nullptr,"1.0.1.6");
      Check(!rolledBack.Pending(),"real previous candidate cannot overwrite newer receipt");}
     Check(std::filesystem::is_regular_file(marker)&&!std::filesystem::exists(directory/L"whats-new-probe.json.tmp"),
         "durable marker exists and no staging file remains");

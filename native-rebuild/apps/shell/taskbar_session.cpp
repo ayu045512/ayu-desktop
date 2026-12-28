@@ -111,16 +111,23 @@ struct TaskbarSession::Impl {
         }
         return true;
     }
-    taskbar::DockOwner ForegroundOwner() {
+    taskbar::DockOwner ForegroundOwner(bool* startReveal=nullptr) {
+        if(startReveal)*startReveal=false;
         using Owner = taskbar::DockOwner;
         if(!dockRunning || !dockRunning())return Owner::Inactive;
         const bool unlocked=taskbar::editionUnlocked.load();
         const auto previous=taskbar::dockOwner.load();
-        const auto hold=(previous==Owner::Inactive||previous==Owner::PreparingDock)?Owner::Dock:previous;
+        const auto hold=taskbar::fullscreenStartReveal.load()?Owner::Fullscreen:
+            (previous==Owner::Inactive||previous==Owner::PreparingDock)?Owner::Dock:previous;
         const auto active=GetForegroundWindow();
         const auto mode=taskbar::NormalizePublicTaskbarMode(static_cast<unsigned>(taskbar::maximizedTaskbarMode.load()));
         const bool native=taskbar::SelectsNativeTaskbar(mode);
         namespace foreground=platform::windows::foreground_windows;
+        if(taskbar::FullscreenStartReveal(previous,taskbar::fullscreenStartReveal.load(),true)&&
+           platform::windows::taskbar_start_surface::Active(active)){
+            if(startReveal)*startReveal=true;
+            return Owner::Windows;
+        }
         // A real Start/Search surface can temporarily have a screen-sized
         // root owner. In explicitly unlocked Classic mode it should not be
         // mistaken for the game itself, or hide the bar just as it is opened.
@@ -134,39 +141,55 @@ struct TaskbarSession::Impl {
     }
     bool TryManualFullscreenReveal(DWORD eventTime,DWORD eventKind){
         using Owner=taskbar::DockOwner;
-        if(!taskbar::editionUnlocked.load()||taskbar::dockOwner.load()!=Owner::Fullscreen||!edition::compat.load()||
-            !taskbar::SelectsNativeTaskbar(taskbar::maximizedTaskbarMode.load())||ForegroundOwner()!=Owner::Windows)return false;
+        // Keep ordinary location/foreground events on the coalesced path.
+        // Only a verified Start surface or a previous fullscreen owner needs
+        // synchronous owner reconciliation before the Explorer handoff.
+        if(taskbar::dockOwner.load()!=Owner::Fullscreen&&
+           !platform::windows::taskbar_start_surface::Active(GetForegroundWindow()))return false;
+        bool startReveal=false;
+        if(ForegroundOwner(&startReveal)!=Owner::Windows)return false;
+        if(startReveal){
+            if(!taskbar::fullscreenStartReveal.load())UpdateDockOwner(eventTime,eventKind);
+            return true;
+        }
+        if(taskbar::dockOwner.load()!=Owner::Fullscreen)return false;
+        if(!startReveal&&(!taskbar::editionUnlocked.load()||!edition::compat.load()||
+            !taskbar::SelectsNativeTaskbar(taskbar::maximizedTaskbarMode.load())))return false;
         UpdateDockOwner(eventTime,eventKind);return true;
     }
     void UpdateDockOwner(DWORD eventTime=0,DWORD eventKind=0){
         using Owner=taskbar::DockOwner;
-        const auto next=ForegroundOwner();
+        bool startReveal=false;
+        const auto next=ForegroundOwner(&startReveal);
         const auto old=taskbar::dockOwner.load();
+        const bool oldStartReveal=taskbar::fullscreenStartReveal.load();
         const bool dismissPreview=syncDock && next==Owner::Dock && (old==Owner::Windows || old==Owner::PreparingDock) &&
             edition::compat.load() && taskbar::SelectsNativeTaskbar(taskbar::maximizedTaskbarMode.load());
         if(next==Owner::Dock&&old==Owner::Windows&&syncDock&&!NativeHidden()){
             if(dismissPreview)platform::windows::taskbar_visibility::DismissClassicTaskbarPreview();
+            taskbar::fullscreenStartReveal=false;
             taskbar::dockOwner=Owner::PreparingDock;
             syncDock();prepStart=GetTickCount64();FastPoll(true);
-            if(!runtime.RequireAutoHide(true)){taskbar::dockOwner=old;FastPoll(false);syncDock();}
+            if(!runtime.RequireAutoHide(true)){taskbar::dockOwner=old;taskbar::fullscreenStartReveal=oldStartReveal;FastPoll(false);syncDock();}
             return;
         }
         if(next==Owner::Dock&&old==Owner::PreparingDock&&!NativeHidden()){
             if(GetTickCount64()-prepStart>250)FastPoll(false);
             return;
         }
-        if(old==next)return;
+        if(old==next&&oldStartReveal==startReveal)return;
         if(dismissPreview)platform::windows::taskbar_visibility::DismissClassicTaskbarPreview();
         const bool nativeReveal=next==Owner::Windows &&
-            (taskbar::SelectsNativeTaskbar(taskbar::maximizedTaskbarMode.load()) ||
+            (startReveal || taskbar::SelectsNativeTaskbar(taskbar::maximizedTaskbarMode.load()) ||
              (!edition::compat.load()&&taskbar::editionUnlocked.load()));
         // The large Dock is already hidden during true fullscreen.
         // Restore Windows first on that direct handoff; avoid waiting for a
         // potentially expensive Dock restack. Ordinary Dock->Windows still
         // retires the Dock first so it cannot overlap the native bar.
         const bool revealFirst=nativeReveal && edition::compat.load() && old==Owner::Fullscreen;
-        const bool manualFullscreenReveal=revealFirst&&taskbar::editionUnlocked.load();
+        const bool manualFullscreenReveal=nativeReveal&&(startReveal||(revealFirst&&taskbar::editionUnlocked.load()));
         const auto decisionTick=GetTickCount64();
+        taskbar::fullscreenStartReveal=startReveal;
         taskbar::dockOwner=next;FastPoll(false);
         if(!revealFirst && syncDock&&(next==Owner::Windows||next==Owner::Fullscreen||old==Owner::PreparingDock))syncDock();
         std::optional<platform::windows::TaskbarManualReveal> manualEvent;
@@ -175,6 +198,7 @@ struct TaskbarSession::Impl {
         const bool accepted=runtime.RequireAutoHide(taskbar::RequiresNativeTaskbarHide(next),nativeReveal,manualEvent);
         if(!accepted){
             taskbar::dockOwner=old;
+            taskbar::fullscreenStartReveal=oldStartReveal;
             if(syncDock)syncDock();
         }else if(revealFirst && syncDock)syncDock();
     }
@@ -304,7 +328,7 @@ struct TaskbarSession::Impl {
     }
     bool Shutdown() {
         if(window && hotSlot) { UnregisterHotKey(window,hotSlot); hotSlot=0; }
-        if(systemRecovery){if(window)KillTimer(window,DockOwnerTimer);taskbar::dockOwner=taskbar::DockOwner::Inactive;taskbar::editionLocked=false;taskbar::editionUnlocked=false;}
+        if(systemRecovery){if(window)KillTimer(window,DockOwnerTimer);taskbar::dockOwner=taskbar::DockOwner::Inactive;taskbar::fullscreenStartReveal=false;taskbar::editionLocked=false;taskbar::editionUnlocked=false;}
         stopped = true;
         StopRecovery();
         const bool ok = runtime.Shutdown();

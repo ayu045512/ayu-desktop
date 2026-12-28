@@ -2,15 +2,15 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 
-const version = '1.0.1';
-const numericVersion = '1,0,1,0';
+const version = '1.0.2';
+const numericVersion = '1,0,2,0';
 const legacyVersion = '1.1.7';
 const read = relative => fs.readFileSync(new URL(`../../${relative}`, import.meta.url), 'utf8');
 
-test('build and update policy identify the 1.0.1 Ayu release', () => {
+test('build and update policy identify the 1.0.2 Ayu release', () => {
   assert.equal(read('CMakeLists.txt').match(/project\(LumeNativeRebuild VERSION ([\d.]+)/)?.[1], version);
   assert.equal(read('core/application_settings/application_settings.h').match(/CurrentVersion\[\] = "([\d.]+)"/)?.[1], version);
-  assert.equal(read('core/application_settings/application_settings.h').match(/CurrentRelease\[\] = "([\d.]+)"/)?.[1], '1.0.1.6');
+  assert.equal(read('core/application_settings/application_settings.h').match(/CurrentRelease\[\] = "([\d.]+)"/)?.[1], '1.0.2.1');
 });
 
 test('Windows numeric and display resource versions match the new release', () => {
@@ -36,7 +36,7 @@ test('Ayu installer and source package use the public release version', () => {
   const upstream=read('packaging/LumeSetup.iss');
   assert.equal(upstream.match(/^AppVersion=([\d.]+)/m)?.[1],legacyVersion);
 });
-test('manager and native preview display 1.0.1 and the new brand', () => {
+test('manager and native preview display 1.0.2 and the new brand', () => {
   assert.ok(read('ui/application-settings.js').includes('> '+version+'</div>'));
   assert.ok(read('platform/windows/native_home_window.cpp').includes('阿虞 '+version));
   assert.match(read('ui/index.html'), /<title>阿虞桌面<\/title>/);

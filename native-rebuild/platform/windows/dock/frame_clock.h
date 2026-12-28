@@ -40,11 +40,12 @@ public:
         wake_.notify_all();
         if (thread_.joinable()) thread_.join();
     }
-    void Start(HWND window, UINT message) {
+    void Start(HWND window, UINT message, WPARAM parameter = 0) {
         {
             std::lock_guard<std::mutex> lock(mutex_);
             window_ = window;
             message_ = message;
+            parameter_ = parameter;
             active_ = true;
             // A queued frame may belong to the previous target window. Start a
             // new generation and clear the latch so a destroyed target can
@@ -58,6 +59,7 @@ public:
     void Pause() {
         std::lock_guard<std::mutex> lock(mutex_);
         active_ = false;
+        ++generation_;
         pending_.Complete();
     }
     void Consumed() { pending_.Complete(); }
@@ -70,6 +72,7 @@ private:
         for (;;) {
             HWND window = nullptr;
             UINT message = 0;
+            WPARAM parameter = 0;
             std::uint64_t generation = 0;
             {
                 std::unique_lock<std::mutex> lock(mutex_);
@@ -77,7 +80,17 @@ private:
                 if (quit_) return;
                 window = window_;
                 message = message_;
+                parameter = parameter_;
                 generation = generation_;
+            }
+            // External HWND teardown must not leave a worker refreshing a dead
+            // target. Retargeting with Start still wakes this parked worker.
+            if(!IsWindow(window)){
+                std::lock_guard<std::mutex> lock(mutex_);
+                if(generation_.load()==generation){
+                    active_=false;++generation_;pending_.Complete();
+                }
+                continue;
             }
             // Blocks until the window's display refreshes; falls back to the
             // next composition, then to ~120 Hz.
@@ -87,8 +100,11 @@ private:
             // Retargeting while DwmFlush blocks must not post to the old
             // (possibly destroyed) window. The next loop will read the new
             // target and generation.
-            if (!active_ || generation_.load() != generation) continue;
-            if (pending_.TryAcquire() && !PostMessageW(window, message, 0, 0)) pending_.Complete();
+            {
+                std::lock_guard<std::mutex> lock(mutex_);
+                if (!active_ || generation_.load() != generation) continue;
+                if (pending_.TryAcquire() && !PostMessageW(window, message, parameter, 0)) pending_.Complete();
+            }
         }
     }
     // The vblank of the output showing a window. Used only on the clock
@@ -147,6 +163,7 @@ private:
     std::thread thread_;
     HWND window_ = nullptr;
     UINT message_ = 0;
+    WPARAM parameter_ = 0;
     std::atomic<bool> active_{false};
     FrameDispatchGate pending_;
     std::atomic<std::uint64_t> generation_{0};

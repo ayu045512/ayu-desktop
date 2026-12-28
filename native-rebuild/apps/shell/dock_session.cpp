@@ -38,7 +38,6 @@
 #include <cmath>
 #include <cwctype>
 #include <filesystem>
-#include <future>
 #include <map>
 #include <set>
 #include <thread>
@@ -55,7 +54,6 @@ constexpr UINT TapSummonRequested = WM_APP + 0x7bf;
 constexpr DWORD TapDurationMs = 250, TapIntervalMs = 350;
 constexpr UINT_PTR SettleTimer = 0x7b2, PollTimer = 0x7b3, PrepareTimer = 0x7b4;
 constexpr UINT_PTR EdgeSummonTimer = 0x7b8;
-constexpr UINT_PTR MotionTimer = 0x7b9;
 constexpr UINT EdgeSummonDwellMs = 150;
 constexpr int SummonHotkeyId = 0x7b6;
 // LumeWidgetMenu command codes for the Dock menus.
@@ -173,15 +171,6 @@ bool ExplorerTaskbarAt(POINT point) {
 struct DockSession::Impl {
     HINSTANCE instance;
     DockSessionOptions options;
-    MinimizeAnimationRuntime animation{[this] {
-        auto scope = options.animationScope;
-        if (options.verification && !scope.threadId) {
-            scope.threadId = GetCurrentThreadId();
-            scope.processId = GetCurrentProcessId();
-            scope.requireBothArchitectures = false;
-        }
-        return scope;
-    }()};
     Notify notify;
     std::function<void()> openManager, openSettings;
     std::function<bool()> managerVisible;
@@ -213,8 +202,7 @@ struct DockSession::Impl {
     // teardown of a partially constructed Dock, but never the session.
     static inline thread_local std::map<UINT_PTR, Impl*> restoreTimers;
     UINT_PTR restoreTimer = 0;
-    unsigned restoreAttempts = 0, motionAttempts = 0;
-    std::future<bool> motionStart;
+    unsigned restoreAttempts = 0;
     std::vector<std::string> launchpadDesktop;
     OrganizerCategories launchpadCategoryDetector;
     HWND helper = nullptr;
@@ -286,7 +274,7 @@ struct DockSession::Impl {
                 EndSummon();
                 dock_sources::FocusWindow(handle);
             },
-            [this] { return trayStatus; }, slot == 0,
+            [this] { return trayStatus; }, false,
             [this,slot](const dock::Item& item, const dock::Item& bin) {
                 // Running entries represent windows; only explicit pins are
                 // real references the user can drag to the Recycle Bin.
@@ -438,11 +426,6 @@ struct DockSession::Impl {
         };
         p.icon = [this](const std::string& path) { return icons.Find(OrganizerWide(path)); };
         p.open = [this](const dock::Entry& entry) {
-            if (prefs.animation) {
-                const auto key = dock::CollectionKey(popupId);
-                const auto group = std::find_if(items.begin(), items.end(), [&](const auto& item) { return item.path == key; });
-                if (group != items.end()) ActiveDock().RecordAppClick(group - items.begin(), dock_sources::ShortcutTarget(entry.path));
-            }
             OpenOrganizerTarget(OrganizerWide(entry.path));
         };
         p.context = [this](const dock::Entry& entry, POINT point) { PopupEntryMenu(entry, point); };
@@ -576,7 +559,6 @@ struct DockSession::Impl {
         look.frosted = value.frosted;
         look.transparent = value.transparent;
         look.acrylic = value.acrylic;
-        look.animation = value.animation;
         look.reflection = value.reflection;
         look.reflectionRatio = value.reflectionRatio;
         look.reflectionTransparency = value.reflectionTransparency;
@@ -600,9 +582,6 @@ struct DockSession::Impl {
         value.reflectionRatio = dock::DefaultReflectionRatio;
         value.reflectionTransparency = dock::DefaultReflectionTransparency;
         value.showRunning = true;
-        value.animation = false;
-        value.animateRestore = value.animateLaunch = value.animateClose = true;
-        value.animationDuration = dock::DefaultAnimationDurationMs;
         value.showStartMenu = true;
         value.launchpadEnabled = true;
         value.edge = dock::Edge::Bottom;
@@ -641,8 +620,7 @@ struct DockSession::Impl {
             {"missingIcons",missingIcons}, {"iconCachePaths",icons.CachedPaths()},
             {"material", prefs.transparent ? "none" : prefs.acrylic ? "acrylic" : prefs.frosted ? "frosted-glass" : "liquid-glass"},
             {"reflection", prefs.reflection}, {"showRunning", prefs.showRunning}, {"runningPreview", prefs.runningPreview},
-            {"animation",prefs.animation},{"animateRestore",prefs.animateRestore},{"animateLaunch",prefs.animateLaunch},
-            {"animateClose",prefs.animateClose},{"animationDuration",prefs.animationDuration}, {"iconScale", prefs.iconScale},
+            {"iconScale", prefs.iconScale},
             {"reflectionRatio", prefs.reflectionRatio}, {"reflectionTransparency", prefs.reflectionTransparency},
             {"systemTray", dock::SystemTrayAvailable && prefs.controlCenter},
             {"showNotificationArea", prefs.showNotificationArea},
@@ -743,18 +721,6 @@ struct DockSession::Impl {
         for (const auto& path : prefs.pinned)
             targets.push_back(dock_sources::PinnedLaunchTarget(dock_sources::ShortcutTarget(path)));
         collectionTargets.clear();
-        if (!prefs.animation) return;
-        for (const auto& id : prefs.dockCollections) {
-            const auto* group = dock::FindCollection(prefs, id);
-            if (!group) continue;
-            auto& programs = collectionTargets[id];
-            for (const auto& path : group->paths) {
-                auto target = dock_sources::ShortcutTarget(path);
-                const auto key = pathKey(target);
-                if ((key.size() >= 4 && key.compare(key.size() - 4, 4, ".exe") == 0) || DockShellLocation(OrganizerWide(target)))
-                    programs.push_back(std::move(target));
-            }
-        }
     }
     std::size_t ResolveDockItem(std::size_t index) const {
         const auto displayed = ActiveDock().ItemAt(index);
@@ -786,7 +752,7 @@ struct DockSession::Impl {
         auto desired = Targets();
         if (desired.empty()) { diag::Log("dock", "restore: no display available"); return false; }
         const bool moved = desired != projected;
-        auto running = dock_sources::RunningApps();
+        auto running = options.verification&&options.verificationRunningApps?options.verificationRunningApps():dock_sources::RunningApps();
         // The model excludes running programs already represented by a pin.
         const bool managerOpen = managerVisible && managerVisible();
         if (managerOpen && options.managerWindow && !lumePath.empty())
@@ -930,8 +896,12 @@ struct DockSession::Impl {
         if (stopped || summonCapturing || !prefs.enabled || !prefs.summonEnabled || NativeOnly() ||
             prefs.summonMode != dock::SummonMode::Shortcut || !prefs.summonShortcutCode || !summonHotkeyRegistered) return;
         if (summoned) {
+            // A taskbar ownership change may already have dismissed the
+            // underlying window pair. Do not consume the next shortcut on
+            // an obsolete session-level summon flag.
+            const bool stillRaised = summonedSlot < docks.size() && docks[summonedSlot]->IsTemporarilySummoned();
             EndSummon();
-            return;
+            if (stillRaised) return;
         }
         POINT cursor{};
         if (GetCursorPos(&cursor)) for (std::size_t slot = 0; slot < projected.size(); ++slot)
@@ -1097,10 +1067,6 @@ struct DockSession::Impl {
             }
             return 0;
         }
-        if (self && message == WM_TIMER && w == MotionTimer) {
-            self->PollMotion();
-            return 0;
-        }
         if (self && message == WM_TIMER && (w == SettleTimer || w == PollTimer)) {
             if (w == SettleTimer) KillTimer(hwnd, SettleTimer);
             if (self->gameIdle && !self->summoned) return 0;
@@ -1110,8 +1076,7 @@ struct DockSession::Impl {
         }
         return DefWindowProcW(hwnd, message, w, l);
     }
-    bool Runtime(const dock::Preferences& value, bool restoring = false) {
-        FinishMotionStart();
+    bool Runtime(const dock::Preferences& value, bool = false) {
         if (!value.enabled) {
             ready = false;
             launchpad.Stop();
@@ -1119,7 +1084,7 @@ struct DockSession::Impl {
             StopDocks();
             DestroyHelper(true);
             items.clear();
-            return animation.Stop();
+            return true;
         }
         if (!CreateHelper()) {
             diag::Log("dock", "helper creation failed, win32=" + std::to_string(GetLastError()));
@@ -1140,68 +1105,13 @@ struct DockSession::Impl {
             launchpad.Stop();
         }
         if (!ActiveDock().Visible()) return false;
-        if (restoring && value.animation && !gameIdle) {
-            motionAttempts = 0;
-            BeginMotionStart();
-            return true;
-        }
-        return animation.Configure(MotionSettings(value));
-    }
-    minimize_animation::Preferences MotionSettings(const dock::Preferences& value) const {
-        minimize_animation::Preferences motion;
-        motion.enabled = value.enabled && value.animation && !gameIdle;
-        motion.dockOnly = true;
-        motion.durationMs = value.animationDuration;
-        motion.restore = value.animateRestore;
-        motion.launch = value.animateLaunch;
-        motion.close = value.animateClose;
-        motion.unhideTaskbar = false;
-        return motion;
-    }
-    // Host startup can wait seconds for each architecture at sign-in. Keep
-    // window creation and icon delivery on the UI thread independent of it.
-    // Only the worker touches animation until its future has been collected.
-    void BeginMotionStart() {
-        if (!Running() || !prefs.animation || gameIdle || stopped || !helper || motionStart.valid()) return;
-        ++motionAttempts;
-        try {
-            motionStart = std::async(std::launch::async, [this, motion = MotionSettings(prefs)] {
-                return animation.Configure(motion);
-            });
-        } catch (...) {
-            diag::Log("dock", "animation worker unavailable");
-            return;
-        }
-        SetTimer(helper, MotionTimer, 150, nullptr);
-    }
-    bool FinishMotionStart() {
-        if (helper) KillTimer(helper, MotionTimer);
-        if (!motionStart.valid()) return true;
-        try { return motionStart.get(); }
-        catch (...) { diag::Log("dock", "animation startup exception"); return false; }
-    }
-    void PollMotion() {
-        if (applying || stopped || !helper) return;
-        if (!motionStart.valid()) {
-            KillTimer(helper, MotionTimer);
-            BeginMotionStart();
-            return;
-        }
-        if (motionStart.wait_for(std::chrono::milliseconds(0)) != std::future_status::ready) return;
-        if (FinishMotionStart()) return;
-        const auto state = animation.Snapshot();
-        diag::Log("dock", std::string("animation unavailable: ") + MinimizeAnimationErrorName(state.error) +
-                  " win32=" + std::to_string(state.systemError) + " attempt=" + std::to_string(motionAttempts));
-        if (motionAttempts < 3 && state.error != MinimizeAnimationError::UnsupportedArchitecture &&
-            state.error != MinimizeAnimationError::MissingHost && state.error != MinimizeAnimationError::InvalidSettings)
-            SetTimer(helper, MotionTimer, motionAttempts == 1 ? 3000 : 10000, nullptr);
+        return true;
     }
     void SetGameIdle(bool idle) {
         if (gameIdle==idle) return;
         gameIdle=idle;
         if (!idle && !ready && prefs.enabled && !stopped && restoreAttempts && !restoreTimer) ScheduleRestore();
         if (!helper || !ready || stopped) return;
-        FinishMotionStart();
         for (std::size_t i=0;i<projected.size();++i) docks[i]->RefreshDesktopLayer();
         if (idle) {
             if (summoned) EndSummon();
@@ -1217,8 +1127,6 @@ struct DockSession::Impl {
             Refresh(true);
         }
         if (prefs.summonMode == dock::SummonMode::Edge) UpdateSummonTriggers(true);
-        if (!idle && prefs.animation) { motionAttempts = 0; BeginMotionStart(); }
-        else animation.Configure(MotionSettings(prefs));
     }
     void CancelRestore() {
         if (!restoreTimer) return;
@@ -1405,15 +1313,13 @@ struct DockSession::Impl {
         case dock::Kind::StartMenu: OpenWindowsStart(false); return;
         case dock::Kind::Lume:
             launchpad.Hide();
-            ActiveDock().RecordAppClick(index, lumePath);
             if (openManager) openManager();
             return;
         case dock::Kind::Pinned: {
             launchpad.Hide();
             const auto target = !item.runningProgram.empty() ? item.runningProgram :
                 item.orderIndex < targets.size() ? targets[item.orderIndex] : item.path;
-            ActiveDock().RecordAppClick(index, target);
-            if (!dock_sources::ActivatePinnedProgram(item.path,target,prefs.animation)) {
+            if (!dock_sources::ActivatePinnedProgram(item.path,target)) {
                 if (dock_sources::IsWindowsSettings(target)) OpenOrganizerTarget(L"ms-settings:");
                 else {
                     const auto launch = dock_sources::PinnedLaunchTarget(item.path);
@@ -1428,17 +1334,15 @@ struct DockSession::Impl {
         }
         case dock::Kind::Running:
             launchpad.Hide();
-            ActiveDock().RecordAppClick(index, item.path);
             // A running entry only switches windows. A stale entry or a focus
             // refusal must never start another instance.
             if (IsLumePath(item.path)) { if (openManager) openManager(); }
-            else dock_sources::ActivateProgram(item.path,prefs.animation);
+            else dock_sources::ActivateProgram(item.path);
             SetTimer(helper, SettleTimer, 600, nullptr);
             return;
         case dock::Kind::Window:
             launchpad.Hide();
-            ActiveDock().RecordAppClick(index, item.path);
-            dock_sources::ActivateWindow(item.window,prefs.animation);
+            dock_sources::ActivateWindow(item.window);
             SetTimer(helper, SettleTimer, 40, nullptr);
             return;
         case dock::Kind::Separator: return;
@@ -2123,10 +2027,6 @@ struct DockSession::Impl {
         }
         auto next = prefs;
         const int numeric = static_cast<int>(command);
-        if (command >= PageCommand::DockAnimationDurationFirst && command <= PageCommand::DockAnimationDurationLast) {
-            next.animationDuration = 50 + numeric - static_cast<int>(PageCommand::DockAnimationDurationFirst);
-            const bool saved = Apply(next); return State(saved, saved);
-        }
         if (command >= PageCommand::DockScreenFirst && command <= PageCommand::DockScreenLast) {
             next.screen = numeric - static_cast<int>(PageCommand::DockScreenFirst);
             auto inventory = ReadScreens();
@@ -2203,14 +2103,6 @@ struct DockSession::Impl {
             case PageCommand::DockNoMaterial: next.acrylic = false; next.transparent = true; break;
             case PageCommand::DockReflectionOn: next.reflection = true; break;
             case PageCommand::DockReflectionOff: next.reflection = false; break;
-            case PageCommand::DockAnimationOn: next.animation = true; break;
-            case PageCommand::DockAnimationOff: next.animation = false; break;
-            case PageCommand::DockAnimateRestoreOn: next.animateRestore = true; break;
-            case PageCommand::DockAnimateRestoreOff: next.animateRestore = false; break;
-            case PageCommand::DockAnimateLaunchOn: next.animateLaunch = true; break;
-            case PageCommand::DockAnimateLaunchOff: next.animateLaunch = false; break;
-            case PageCommand::DockAnimateCloseOn: next.animateClose = true; break;
-            case PageCommand::DockAnimateCloseOff: next.animateClose = false; break;
             case PageCommand::DockRunningIcons: next.runningPreview = false; break;
             case PageCommand::DockRunningPreviews: next.runningPreview = true; break;
             case PageCommand::DockShowRunningOn: next.showRunning = true; break;
@@ -2252,8 +2144,6 @@ struct DockSession::Impl {
         if (stopped) return;
         stopped = true;
         CancelRestore();
-        FinishMotionStart();
-        animation.Stop();
         ready = false;
         launchpad.Stop();
         collectionPopup.Stop();

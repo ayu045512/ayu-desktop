@@ -12,7 +12,7 @@ parser.add_argument("folder", type=Path)
 parser.add_argument("--private-marker", action="append", default=[])
 args = parser.parse_args()
 base = args.folder.resolve()
-prefix = "Ayu-Desktop-1.0.1"
+prefix = "Ayu-Desktop-1.0.2"
 exe, source = (base / f"{prefix}{suffix}" for suffix in ("-x64-Setup.exe", "-source.zip"))
 checksum = base / f"{prefix}-SHA256.txt"
 sha = lambda data: hashlib.sha256(data).hexdigest()
@@ -61,6 +61,9 @@ with tempfile.TemporaryDirectory(prefix="ayu-release-audit-") as path:
             content=f.read_bytes(); inspect(name,content); inspect_owned_binary(name,content)
     for entry in retired:
         assert all((where + entry).casefold() not in names for where in ("ui/", "ui-recovery/"))
+    # Retired Genie hooks and settings must never reappear in a production payload.
+    assert not any(Path(name).name.casefold().startswith("lumeminimize") for name in names), "Retired Genie helper in installer"
+    assert all((where+"minimize.js").casefold() not in names for where in ("ui/","ui-recovery/")), "Retired Genie page in installer"
     for needed in ("ayushell.exe", "ayucanvasrenderer.exe", "uninstall.exe", "license.txt", "third-party.md", "privacy.md",
                    "security.md", "user-guide.md"):
         assert needed in names, "Missing install document/component: " + needed
@@ -77,7 +80,7 @@ with zipfile.ZipFile(source) as z:
         assert ("Ayu/native-rebuild/ui/"+entry).casefold() not in names
     for needed in ("README.md","BUILDING.md","RELEASING.md","CHANGELOG.md","LICENSE","THIRD-PARTY.md",
                    "PRIVACY.md","SECURITY.md","CONTRIBUTING.md",".github/workflows/windows.yml",
-                   "docs/USER-GUIDE.md","docs/RELEASE-1.0.1.md","edition/package.py","edition/sign_release.ps1"):
+                   "docs/USER-GUIDE.md","docs/RELEASE-1.0.2.md","edition/package.py","edition/sign_release.ps1"):
         assert ("Ayu/"+needed).casefold() in names, "Missing source documentation: "+needed
     archives = {
         "TranslucentTB-2026.1-322e2b7395a5.zip":"2a3e6485f28468babe3bb3833c5e08f1f2287c265159cd6b5b14e0c2cea18c90",

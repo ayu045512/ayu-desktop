@@ -70,6 +70,7 @@ public:
     bool MergeAtCursorForTest(std::string_view collectionId,const POINT* at=nullptr);
     // Verification: decides whether a screen point counts as the Windows desktop.
     void SetDesktopProbeForTest(std::function<bool(POINT)>);
+    void SetRestoreWarningForTest(bool enabled);
     // Verification only: simulate the desktop filename editor without using
     // a real user's shell or changing the foreground.
     void SetDesktopRenameProbeForTest(std::function<bool()> probe);

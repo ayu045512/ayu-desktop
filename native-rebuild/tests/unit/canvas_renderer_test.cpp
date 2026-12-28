@@ -10,6 +10,8 @@
 #include "apps/shell/glass_settings_session.h"
 #include "core/ui/page_bridge.h"
 #include <windows.h>
+#include <shellapi.h>
+#include <objbase.h>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -73,9 +75,78 @@ Json Send(Client& client,Json action,const std::function<void(Json)>& event){
  Check(reply->value("ok",false),"renderer command success");return *reply;
 }
 }
+// Exercise the real Client job lifecycle using a private, harmless renderer
+// stand-in that launches the same test binary as a simulated external game.
+// A retained process handle proves survival without touching user processes.
+int RendererJobFixture(wchar_t** args){
+    Handle mapping(ParseHandle(args[1])),stop(ParseHandle(args[3]));
+    if(!mapping||!stop)return 2;
+    auto* channel=static_cast<Channel*>(MapViewOfFile(mapping.h,FILE_MAP_ALL_ACCESS,0,0,sizeof(Channel)));
+    if(!channel)return 3;
+    wchar_t exe[32768]{};if(!GetModuleFileNameW(nullptr,exe,32768))return 4;
+    STARTUPINFOW si{};si.cb=sizeof si;PROCESS_INFORMATION pi{};
+    std::wstring cmd=L"\""+std::wstring(exe)+L"\" --ayu-isolated-external-app";
+    if(!CreateProcessW(exe,cmd.data(),nullptr,nullptr,FALSE,CREATE_NO_WINDOW,nullptr,nullptr,&si,&pi))return 5;
+    Handle external(pi.hProcess),thread(pi.hThread);
+    // Game cards use the Windows ShellExecute path rather than CreateProcess;
+    // verify both with the same private, hidden, time-limited fixture image.
+    const auto com=CoInitializeEx(nullptr,COINIT_APARTMENTTHREADED);
+    SHELLEXECUTEINFOW shell{};shell.cbSize=sizeof shell;
+    shell.fMask=SEE_MASK_NOCLOSEPROCESS|SEE_MASK_FLAG_NO_UI|SEE_MASK_NOASYNC;
+    shell.lpVerb=L"open";shell.lpFile=exe;shell.lpParameters=L"--ayu-isolated-external-app";shell.nShow=SW_HIDE;
+    const bool opened=ShellExecuteExW(&shell)!=FALSE;
+    if(SUCCEEDED(com))CoUninitialize();
+    Handle shellExternal(shell.hProcess);
+    if(!opened||!shellExternal||!channel->events.Push(Json{{"type","externalApp"},{"pid",pi.dwProcessId},{"shellPid",GetProcessId(shellExternal.h)}}.dump())){
+        TerminateProcess(external.h,1);
+        if(shellExternal)TerminateProcess(shellExternal.h,1);
+        return 6;
+    }
+    // Client::Stop signals this event for the normal close; an abrupt exit
+    // is tested separately by terminating only this verified test process.
+    WaitForSingleObject(stop.h,20000);
+    UnmapViewOfFile(channel);
+    return 0;
+}
+void CheckExternalAppSurvives(const fs::path& exe,const std::wstring& desktop,bool crash){
+    Client fixture;Check(fixture.Start(exe,desktop),"start isolated job fixture through production Client");
+    Handle renderer(OpenProcess(PROCESS_TERMINATE|SYNCHRONIZE,FALSE,fixture.Pid()));
+    Check(static_cast<bool>(renderer),"retain fixture renderer handle");
+    DWORD child=0,shellChild=0;const auto deadline=GetTickCount64()+5000;
+    while(!child&&fixture.Alive()&&GetTickCount64()<deadline){
+        for(const auto& packet:fixture.Poll())if(packet.value("type",std::string{})=="externalApp"){
+            child=packet.value("pid",0u);shellChild=packet.value("shellPid",0u);
+        }
+        Sleep(5);
+    }
+    Check(child!=0&&shellChild!=0&&child!=shellChild,"fixture launched separate external programs");
+    Handle external(OpenProcess(PROCESS_TERMINATE|SYNCHRONIZE,FALSE,child)),shellExternal(OpenProcess(PROCESS_TERMINATE|SYNCHRONIZE,FALSE,shellChild));
+    Check(static_cast<bool>(external)&&static_cast<bool>(shellExternal),"retain both external program handles");
+    if(crash){Check(TerminateProcess(renderer.h,99)!=FALSE,"terminate only fixture renderer");WaitForSingleObject(renderer.h,1000);}
+    fixture.Stop();
+    const bool rendererStopped=WaitForSingleObject(renderer.h,1000)==WAIT_OBJECT_0;
+    const auto checkAndClean=[](HANDLE process){
+        const bool survived=WaitForSingleObject(process,100)==WAIT_TIMEOUT;
+        if(survived){TerminateProcess(process,0);WaitForSingleObject(process,1000);}
+        return survived;
+    };
+    const bool externalSurvived=checkAndClean(external.h);
+    const bool shellSurvived=checkAndClean(shellExternal.h);
+    Check(rendererStopped,"renderer is still cleaned up on shutdown/crash");
+    Check(externalSurvived&&shellSurvived,"direct and ShellExecute game processes survive renderer shutdown/crash");
+}
 int main(){
+ int argc=0;auto* args=CommandLineToArgvW(GetCommandLineW(),&argc);
+ if(!args)return 2;
+ if(argc==2&&wcscmp(args[1],L"--ayu-isolated-external-app")==0){LocalFree(args);Sleep(15000);return 0;}
+ if(argc==5){const auto code=RendererJobFixture(args);LocalFree(args);return code;}
+ LocalFree(args);
  try{
   Temp temp;Desktop desktop;
+  wchar_t fixtureExe[32768]{};Check(GetModuleFileNameW(nullptr,fixtureExe,32768)>0,"resolve job fixture image");
+  CheckExternalAppSurvives(fixtureExe,desktop.fullName,false);
+  CheckExternalAppSurvives(fixtureExe,desktop.fullName,true);
+  std::cout<<"PASS external launched applications survive normal renderer stop and unexpected exit\n";
   const auto profile=(temp.root/L"application-settings.json").u8string();
   Text(temp.root/L"canvasRing.json.apps",R"({"version":1,"apps":["","","","","","","",""]})");
   Text(temp.root/L"canvasSystem.json.system-slots",R"(["recycle","bluetooth","wifi"])");

@@ -18,6 +18,8 @@ export function organizerStatus(state){
     recycle:t('部分图标未移入回收站，已保留在收纳中','Some icons could not be recycled and remain in the collection.'),
     target:t('收纳项目不存在或无法访问，请检查原文件','The item is missing or inaccessible. Check the original file.'),limit:t('收纳框数量已达上限，请合并或关闭空收纳框后重试','The collection limit has been reached. Merge collections or close empty collections and try again.'),
     'auto-archive':t('自动收纳未完成，请检查桌面原文件、收纳目录、同名文件或占用情况。','Automatic collection could not finish. Check the original desktop item and archive for collisions or files in use.'),
+    'restore-in-use':t('文件正在被使用，请退出占用它的程序后再移回桌面。','The file is in use. Close the program using it before restoring to the desktop.'),
+    restore:t('部分项目未能移回桌面，请查看还原失败的提醒。','Some items could not be restored to the desktop. See the restore failure message.'),
     archive:t('无法读取所选收纳目录。请确认硬盘已连接，并选择原来的「阿虞收纳」文件夹或其上一级目录。','Could not read the archive directory. Check that the drive is connected, then select the existing Ayu archive or its parent.'),
   }[state.organizerError]||t('图标收纳配置读取失败，当前使用默认设置；尚未保存','Could not load icon organizer settings. Using defaults; not yet saved.');
   if(state.organizerLoadStatus==='recovered')return t('已从备份恢复图标收纳配置，尚未保存到主配置','Icon organizer settings restored from backup; not yet saved to the main configuration.');
@@ -26,6 +28,8 @@ export function organizerStatus(state){
 }
 export function organizerNotice(state,{previousStatus,hasInlineStatus=false}={}){
   if(hasInlineStatus)return null;
+  // Native restore already presents its own detailed warning; avoid a duplicate toast.
+  if(state.organizerStatus==='error'&&['restore','restore-in-use'].includes(state.organizerError))return null;
   if(['error','unavailable','recovered'].includes(state.organizerStatus))return organizerStatus(state);
   if(state.organizerStatus==='saved'&&previousStatus==='saving')return !state.organizer.enabled&&!state.organizer.running
     ?t('图标收纳已关闭','Icon organizer closed')

@@ -23,8 +23,13 @@ public:
     bool AboveApplications() const { return !Blocked() && summoned_; }
     void KeepDesktopDock(bool resident, bool desktopOnly);
     bool KeepsDesktopDock() const { return keepDesktopDock_ && !summoned_; }
-    void NativeTaskbarUnlocked(bool unlocked) { nativeTaskbarUnlocked_ = unlocked; }
-    bool Blocked() const { return nativeTaskbarUnlocked_; }
+    bool NativeTaskbarUnlocked(bool unlocked, bool allowExplicitFullscreen = false) {
+        const bool changed = nativeTaskbarUnlocked_ != unlocked || fullscreenSummonAllowed_ != allowExplicitFullscreen;
+        nativeTaskbarUnlocked_ = unlocked;
+        fullscreenSummonAllowed_ = allowExplicitFullscreen;
+        return changed;
+    }
+    bool Blocked() const { return nativeTaskbarUnlocked_ && !(fullscreenSummonAllowed_ && FullscreenBypass()); }
     bool Summon(bool allowFullscreen = true);
     void Restore();
     void Consumed() { pending_ = false; }
@@ -39,6 +44,6 @@ private:
     HWND icons_ = nullptr, bar_ = nullptr;
     std::array<HWINEVENTHOOK, 5> hooks_{};
     bool pending_ = false, covered_ = false, fallback_ = false, summoned_ = false, summonFullscreenBypass_ = false;
-    bool nativeTaskbarUnlocked_ = false, keepDesktopDock_ = false, desktopOnlyDock_ = false;
+    bool nativeTaskbarUnlocked_ = false, fullscreenSummonAllowed_ = false, keepDesktopDock_ = false, desktopOnlyDock_ = false;
 };
 }  // namespace lume::platform::windows

@@ -1,3 +1,4 @@
+#include "platform/windows/widget_ui/visual_frame_timer.h"
 #include "apps/shell/spectrum_session.h"
 #include "apps/shell/widget_session_common.h"
 #include "apps/shell/picker_graphics.h"
@@ -18,6 +19,7 @@
 namespace lume::shell {
 using namespace platform::windows;
 using spectrum::WindowLimits;
+constexpr UINT_PTR SpectrumFrameTick=0x7b21;
 struct SpectrumSession::Impl{
     Impl(HINSTANCE instance,std::string path,Notify notify,std::function<void()> settings,settings::IFileStore* files):
         path(std::move(path)),notify(std::move(notify)),openSettings(std::move(settings)),
@@ -42,7 +44,13 @@ struct SpectrumSession::Impl{
             if(!prefs.window.locked)return std::vector<WidgetRect>{{0,0,w,h}};
             return std::vector<WidgetRect>{SpectrumGrip(prefs.style,w,h,prefs.Current())};
         };
-        ports.event=[this](HWND,UINT message,WPARAM,LPARAM l)->std::optional<LRESULT>{
+        ports.event=[this](HWND,UINT message,WPARAM w,LPARAM l)->std::optional<LRESULT>{
+            if(message==WM_TIMER&&w==SpectrumFrameTick){
+                const auto frameDone=visualFrames.FinishFrame();
+                if(visualFrames.Active()&&window.ContentVisible())PresentSpectrum(VisualAnimationMilliseconds(),true);
+                else visualFrames.Stop();
+                return 0;
+            }
             if(message!=WM_SETCURSOR||prefs.window.locked||LOWORD(l)!=HTCLIENT)return {};
             SetCursor(LoadCursorW(nullptr,IDC_SIZEALL));
             return TRUE;
@@ -60,7 +68,7 @@ struct SpectrumSession::Impl{
         ports.contentVisibilityChanged=[this](bool visible){
             capture.SetActive(visible);
             last={};
-            if(!visible)std::fill(shown.begin(),shown.end(),0.f);
+            if(!visible){visualFrames.Stop();std::fill(shown.begin(),shown.end(),0.f);transitionFrom.clear();targetHeights.clear();}
         };
         return ports;
     }
@@ -99,7 +107,7 @@ struct SpectrumSession::Impl{
         else DrawSpectrumBlocks(canvas,w,h,shown,bar);
     }
     void StopRuntime(){
-        target=nullptr;capture.Stop();pending=false;shown.clear();
+        target=nullptr;visualFrames.Stop();capture.Stop();pending=false;shown.clear();transitionFrom.clear();targetHeights.clear();last={};
         const auto hwnd=window.Handle();MSG message{};
         if(hwnd)while(PeekMessageW(&message,hwnd,NativeWidgetWindow::UpdateMessage,NativeWidgetWindow::UpdateMessage,PM_REMOVE)){}
         window.Stop();
@@ -220,22 +228,44 @@ struct SpectrumSession::Impl{
         else return;
         const bool ok=Apply(next);if(notify)notify(State(),!ok);
     }
+    // Audio capture and the established spectrum filter remain at their
+    // original sampling cadence. Interpolate only the visual heights on the
+    // monitor clock so high-refresh displays do not repeat 60Hz bar frames.
+    void PresentSpectrum(double now,bool paint){
+        if(transitionFrom.size()!=shown.size()||targetHeights.size()!=shown.size()){
+            visualFrames.Stop();return;
+        }
+        const float t=static_cast<float>(std::clamp((now-transitionStart)/transitionDuration,0.,1.));
+        for(std::size_t i=0;i<shown.size();++i)shown[i]=transitionFrom[i]+(targetHeights[i]-transitionFrom[i])*t;
+        if(t>=1.f)visualFrames.Stop();
+        if(paint)window.Paint();
+    }
     void Updated(){
         pending=false;if(stopped||!window.ContentVisible())return;
+        const auto visualNow=VisualAnimationMilliseconds();
+        if(visualFrames.Active())PresentSpectrum(visualNow,false);
         const auto now=std::chrono::steady_clock::now();
         const float seconds=last.time_since_epoch().count()?std::chrono::duration<float>(now-last).count():0.f;last=now;
         const auto frame=capture.Latest();
         const auto count=shown.size();
         const auto levels=frame.left.empty()?std::vector<float>(count,0.f):
             spectrum::StereoBands(frame.left,frame.right,frame.sampleRate,count);
-        motion.Step(shown,levels,std::min(seconds,.1f));
-        window.Paint();
+        if(targetHeights.size()!=count)targetHeights=shown;
+        motion.Step(targetHeights,levels,std::min(seconds,.1f));
+        transitionFrom=shown;transitionStart=visualNow;
+        transitionDuration=std::clamp(static_cast<double>(seconds)*1000.,1.,50.);
+        bool moving=false;for(std::size_t i=0;i<count;++i)moving|=std::abs(shown[i]-targetHeights[i])>.0001f;
+        if(!moving||!visualFrames.Start(window.Handle(),SpectrumFrameTick)){
+            visualFrames.Stop();shown=targetHeights;window.Paint();
+        }
     }
     void Shutdown(){if(stopped)return;stopped=true;StopRuntime();}
     std::string path;Notify notify;std::function<void()> openSettings;
     std::function<void()> create;
     LocalSettingsFileStore localFiles;spectrum::PreferencesStore store;spectrum::LoadedPreferences loaded;spectrum::Preferences prefs;
-    std::vector<float> shown;spectrum::Motion motion;std::chrono::steady_clock::time_point last{};
+    std::vector<float> shown,transitionFrom,targetHeights;
+    VisualFrameTimer visualFrames;double transitionStart=0,transitionDuration=16.;
+    spectrum::Motion motion;std::chrono::steady_clock::time_point last{};
     bool stopped=false,applying=false;std::wstring error;
     std::atomic<HWND> target{nullptr};std::atomic<bool> pending{false};
     NativeWidgetWindow window;SpectrumCapture capture;

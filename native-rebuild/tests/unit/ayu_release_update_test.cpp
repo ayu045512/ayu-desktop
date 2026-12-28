@@ -63,12 +63,13 @@ static void CacheTest(bool live){
 int main(int argc,char** argv){
     if(argc==2&&std::strcmp(argv[1],"--live")==0){CacheTest(true);return 0;}
     CacheTest(false);
-    Check(std::string(CurrentVersion)=="1.0.1"&&std::string(CurrentRelease)=="1.0.1.6","candidate release identity");
-    Check(EvaluateGitHubReleases(J::array({Release("v1.0.0-preview.2"),Release("v1.0.0",false),Release("v1.0.1-preview.1"),Release("v1.0.1-preview.2"),Release("v1.0.1-preview.3"),Release("v1.0.1-preview.4"),Release("v1.0.1-preview.5"),Release("v1.0.1-preview.6")}).dump()).update.status=="current","prior public builds and identical candidate are not offered as updates");
-    auto newer=Release("v1.0.1-preview.7");
+    Check(std::string(CurrentVersion)=="1.0.2"&&std::string(CurrentRelease)=="1.0.2.1","candidate release identity");
+    Check(EvaluateGitHubReleases(J::array({Release("v1.0.0-preview.2"),Release("v1.0.0",false),Release("v1.0.1-preview.1"),Release("v1.0.1-preview.2"),Release("v1.0.1-preview.3"),Release("v1.0.1-preview.4"),Release("v1.0.1-preview.5"),Release("v1.0.1-preview.6"),Release("v1.0.2-preview.1")}).dump()).update.status=="current","prior public builds and identical candidate are not offered as updates");
+    Check(EvaluateGitHubReleases(J::array({Release("v1.0.2-preview.1"),Release("v1.0.1-preview.6")}).dump(),"1.0.1.6").update.version=="1.0.2.1","preview.6 discovers 1.0.2 preview.1");
+    auto newer=Release("v1.0.2-preview.2");
     auto result=EvaluateGitHubReleases(J::array({newer,Release("v1.0.1-preview.2"),Release("v1.0.0",false)}).dump());
-    Check(result.update.status=="available"&&result.update.version=="1.0.1.7"&&result.installer.sha256==std::string(64,'a')&&result.installer.size==25718272&&IsAyuReleaseAssetUrl(result.installer.url),"validated new build with SHA256 and exact bounded size");
-    Check(EvaluateGitHubReleases(J::array({Release("v1.0.1",false)}).dump()).update.status=="available","stable supersedes preview");
+    Check(result.update.status=="available"&&result.update.version=="1.0.2.2"&&result.installer.sha256==std::string(64,'a')&&result.installer.size==25718272&&IsAyuReleaseAssetUrl(result.installer.url),"validated new build with SHA256 and exact bounded size");
+    Check(EvaluateGitHubReleases(J::array({Release("v1.0.2",false)}).dump()).update.status=="available","stable supersedes preview");
     auto draft=newer;draft["draft"]=true;
     Check(EvaluateGitHubReleases(J::array({draft}).dump()).update.status=="current","draft ignored");
     auto bad=newer;bad["html_url"]="https://example.com/";Check(EvaluateGitHubReleases(J::array({bad}).dump()).update.status=="current","foreign page refused");

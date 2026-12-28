@@ -62,8 +62,8 @@ struct Probe {
         Check(stored.is_object()&&stored.contains("showRunning")&&stored.value("showRunning",!expected)==expected,
               "real WebView toggle writes the selected running-area value to disk");
         if(!stored.is_object())return;
-        Check(!stored.value("animation",true) && stored.value("animateClose",false) &&
-              stored.value("animationDuration",0)==400,"unmodified Dock animation settings survive reopening the native WebView");
+        Check(!stored.contains("animation") && !stored.contains("animateClose") &&
+              !stored.contains("animationDuration"),"retired Genie settings do not reappear in native WebView configuration");
         Check(!stored.value("runningPreview",true),"unmodified preview style survives reopening the native WebView");
         Check(stored.value("enabled",false)&&stored.value("controlCenter",false)&&stored.value("lumeVisible",false)&&
               stored.value("pinned",std::vector<std::string>{})==pinned,
@@ -112,7 +112,7 @@ struct Probe {
             Check(reopenedDisabled,"reopened real WebView receives the persisted disabled setting before the next click");
             Check(showRunning&&enabled&&controlCenter&&pinnedCount==pinned.size(),
                   "reopened settings switch restores the native running area");
-            Check(visibleItems>pinned.size()+6,"manager's running Lume entry returns when running area is enabled");
+            Check(visibleItems>pinned.size()+6,"the unpinned running fixture returns when running area is enabled");
             Check(DockWindow()==dock,"settings reopen and toggle reuse the same native Dock window");
             CheckStored(true);
             Check(!app->ClockRunning()&&!app->CalendarRunning(),"Dock settings do not enable unrelated widgets");
@@ -142,7 +142,7 @@ int main(int argc,char** argv){
     auto legacy=nlohmann::json::parse(encoded);legacy.erase("showRunning");legacy.erase("runningPreview");
     if(probe.summonOnly)legacy["summonMode"]="edge";
     {std::ofstream output(probe.preferences,std::ios::binary);output<<legacy.dump();}
-    shell::DesktopApplicationOptions options;options.verification=true;
+    shell::DesktopApplicationOptions options;options.verification=true;options.verificationTraylessManagerLoop=true;
     options.clockPreferencesPath=(root/L"clock.json").u8string();
     options.calendarPreferencesPath=(root/L"calendar.json").u8string();
     options.performancePreferencesPath=(root/L"performance.json").u8string();
@@ -161,6 +161,12 @@ int main(int argc,char** argv){
     options.radial.preferencesPath=(root/L"radial.json").u8string();
     options.radialVisible=options.notesVisible=options.minimizeVisible=false;
     options.dock.preferencesPath=probe.preferences.u8string();
+    // An isolated desktop deliberately has no other user apps. Provide a
+    // deterministic unpinned running item to exercise the real Dock model
+    // and WebView bridge, without launching any program or inspecting user apps.
+    options.dock.verificationRunningApps=[]{
+        return std::vector<dock::RunningApp>{{"C:\\AyuDockSettingsFixture\\running-fixture.exe","Running fixture",false}};
+    };
     options.onMessage=[&](const auto& text){probe.Message(text);};
     options.readyScript=probe.acrylicOnly?LR"JS((()=>{
       let clicked=false;

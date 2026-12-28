@@ -42,5 +42,12 @@ constexpr DockOwner WindowOwner(bool nativeMode, bool maximized, bool fullscreen
     if(fullscreen)return DockOwner::Fullscreen;
     return nativeMode&&maximized?DockOwner::Windows:DockOwner::Dock;
 }
+// Verified Start/Search temporarily reveals Explorer, including when a small
+// foreground window covers a still-visible fullscreen game. The previous owner
+// can be Dock, Windows, or a pending Dock handoff; none should hide Start.
+constexpr bool FullscreenStartReveal(DockOwner previous,bool alreadyRevealing,bool verifiedStart){
+    return verifiedStart&&(previous!=DockOwner::Inactive||alreadyRevealing);
+}
+inline std::atomic_bool fullscreenStartReveal{false};
 inline std::atomic<DockOwner> dockOwner{DockOwner::Inactive};
 }

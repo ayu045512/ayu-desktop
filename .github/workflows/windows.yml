@@ -29,15 +29,15 @@ jobs:
         run: |
           python edition/package.py build-artifacts/ci-output --unsigned-test
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          ./edition/test_install_paths.ps1 -Installer build-artifacts/ci-output/Ayu-Desktop-1.0.1-x64-Setup.exe
-          ./edition/test_rollback.ps1 -Installer build-artifacts/ci-output/Ayu-Desktop-1.0.1-x64-Setup.exe
+          ./edition/test_install_paths.ps1 -Installer build-artifacts/ci-output/Ayu-Desktop-1.0.2-x64-Setup.exe
+          ./edition/test_rollback.ps1 -Installer build-artifacts/ci-output/Ayu-Desktop-1.0.2-x64-Setup.exe
           python edition/verify_release.py build-artifacts/ci-output
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Retain manually requested unsigned test artifacts
         if: github.event_name == 'workflow_dispatch'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: Ayu-1.0.1-unsigned-test
+          name: Ayu-1.0.2-unsigned-test
           path: build-artifacts/ci-output/
           if-no-files-found: error
           retention-days: 7

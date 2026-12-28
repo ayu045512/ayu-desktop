@@ -71,7 +71,6 @@ const healthFields = {
   "calendar-settings": ["saved", "materialStatus", "error"],
   "performance-state": ["enabled", "running", "materialStatus", "loadStatus", "error"],
   "almanac-state": ["enabled", "running", "materialStatus", "loadStatus", "error"],
-  "minimize-state": ["enabled", "running", "hosts", "hooks", "pendingCleanup", "loadStatus", "error"],
 };
 
 function healthSnapshot(message) {
@@ -460,7 +459,7 @@ export function createDiagnosticsRecorder({
 }
 
 export function buildDiagnosticReport({
-  version = "1.0.1",
+  version = "1.0.2",
   language = "zh-CN",
   view = "",
   events = [],

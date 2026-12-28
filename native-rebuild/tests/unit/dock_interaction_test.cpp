@@ -755,6 +755,31 @@ int wmain(int argc, wchar_t** argv) {
             !dock_sources::IsQQChatFrame(L"Electron_NotifyIconHostWindow",L"QQ",{0,0,1000,700},96),"QQ login and tray helper are not chat frames");
         Check(AllowWeixinColdLaunch(false)&&!AllowWeixinColdLaunch(true)&&!AllowWeixinColdLaunch(std::nullopt),
               "cold launch needs confirmed absence, never failed or unknown existing-instance recovery");
+        using namespace control_center::classic;
+        std::vector<UINT> events;
+        auto delivered=[&](UINT event){events.push_back(event);return true;};
+        Check(MessengerActivationEvents(2,delivered)&&events==std::vector<UINT>{WM_LBUTTONDOWN,WM_LBUTTONUP},
+              "closed QQ tray recovery uses Electron native single-click, not Qt double-click");
+        events.clear();
+        Check(MessengerActivationEvents(1,delivered)&&events==std::vector<UINT>{WM_LBUTTONDBLCLK},
+              "Weixin retains the exact single double-click notification");
+        events.clear();
+        Check(!MessengerActivationEvents(2,[&](UINT event){events.push_back(event);return false;})&&
+              events==std::vector<UINT>{WM_LBUTTONDOWN},"failure cannot send another toggle notification");
+        Check(!ExactQqTrayWindow(nullptr,[](DWORD){return true;}),"a missing notification owner is never trusted");
+        // The resolver only supplies independently verified endpoints; label
+        // duplicates must not block a single exact native icon.
+        const TrayEndpoint qqIcon{reinterpret_cast<HWND>(123),42,1,WM_APP+1,4,{10,10}};
+        auto duplicate=qqIcon;duplicate.anchor={20,20};
+        const auto unique=UniqueVerifiedMessengerEndpoint({qqIcon,duplicate});
+        Check(unique&&unique->owner==qqIcon.owner&&unique->anchor.x==10,
+              "duplicate tray records for one verified icon produce only one activation");
+        auto unrelated=qqIcon;unrelated.owner=reinterpret_cast<HWND>(456);
+        Check(!UniqueVerifiedMessengerEndpoint({})&&!UniqueVerifiedMessengerEndpoint({qqIcon,unrelated}),
+              "zero or multiple distinct verified icons cannot receive a guessed click");
+        unrelated=qqIcon;unrelated.id=2;
+        Check(!UniqueVerifiedMessengerEndpoint({qqIcon,unrelated}),"different icon ids are not duplicates");
+
         return 0;
     }
     if (argc > 1 && !wcscmp(argv[1], L"--packaged-resolver")) {

@@ -447,6 +447,7 @@ struct NativeWidgetWindow::State {
         if(!s)return DefWindowProcW(hwnd,message,w,l);
         if(message==WM_TIMER&&w==IdleRasterTimer){s->TrimIdleRaster();return 0;}
         if(message==WM_TIMER&&w==hover_card::Timer){
+            const auto frameDone=s->hoverMotion.FinishFrame();
             if(!s->ContentVisible()){s->ResetHoverPresentation();return 0;}
             if(s->hoverMotion.Step(hwnd))s->Paint();
             return 0;

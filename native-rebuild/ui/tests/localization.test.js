@@ -16,7 +16,6 @@ import { weatherPage, weatherStatus, weatherNotice, weatherCities, syncWeatherCo
 import { organizerPage, organizerStatus, organizerNotice, syncOrganizerControls } from "../organizer.js";
 import { desktopIconsPage, desktopIconsStatus, desktopIconsNotice, syncDesktopIconsControls } from "../desktop-icons.js";
 import { taskbarPage, taskbarStatus, syncTaskbarControls } from "../taskbar.js";
-import { minimizePage, minimizeStatus, syncMinimizeControls } from "../minimize.js";
 import { wallpaperError, wallpaperNotice, createWallpaperPreviewController } from "../wallpapers.js";
 import { validHostMessage } from "../bridge.js";
 
@@ -25,18 +24,17 @@ afterEach(() => setLanguage("zh-CN"));
 const componentPages = {
   clock: clockPage, calendar: calendarPage, performance: performancePage,
   almanac: almanacPage, weather: weatherPage, organizer: organizerPage,
-  icons: desktopIconsPage, taskbar: taskbarPage, minimize: minimizePage,
+  icons: desktopIconsPage, taskbar: taskbarPage,
 };
 const componentSync = {
   clock: syncClockControls, calendar: syncCalendarControls, performance: syncPerformanceControls,
   almanac: syncAlmanacControls, weather: syncWeatherControls, organizer: syncOrganizerControls,
-  icons: syncDesktopIconsControls, taskbar: syncTaskbarControls, minimize: syncMinimizeControls,
+  icons: syncDesktopIconsControls, taskbar: syncTaskbarControls,
 };
 const componentTitles = {
   clock: ["时间", "Clock"], calendar: ["日历", "Calendar"], performance: ["性能", "Performance"],
   almanac: ["黄历", "Almanac"], weather: ["天气", "Weather"], organizer: ["图标收纳", "Icon organizer"],
   icons: ["图标隐藏", "Icon hiding"], taskbar: ["任务栏美化", "Taskbar appearance"],
-  minimize: ["macOS 最小化动画", "macOS minimize animation"],
 };
 // Optional DOM coverage uses the same existing development dependency as other UI tests.
 const jsdomPath = process.env.LUME_JSDOM_PATH || process.env.LUME_JSDOM;
@@ -82,8 +80,6 @@ const chineseBaseline = {
   "icons-details": "c8a8ece8dc85f2598b4681c3ef5c554d6792e7bf9c30aa743aee709a99134447",
   "taskbar-settings": "0739de777f45a52e8934e8e51a5a35b13f8edb340552a8a0be21edffd5af1ccf",
   "taskbar-details": "783a488bcd97f936b0fe7db28d9e0de07f6cbebaf30be23b141cbe51c3591a36",
-  "minimize-settings": "c3912ce1f818ab1f9622859be2a51ef9f0aefd02d000ecd29f9940c798d571cd",
-  "minimize-details": "783b9e445bceb7e4a9ae4ee57302771609fbc04b64d3af796fd45536fe6a9312",
 };
 
 function wallpaperState() {
@@ -200,7 +196,6 @@ test("every component settings and details page resolves translations at render 
     organizer: ["Icon organizer", "Material", "Icon size"],
     icons: ["Auto-hide idle desktop icons", "Auto-hide delay", "Restore icons on any input"],
     taskbar: ["Taskbar transparency", "Automatically hide taskbar"],
-    minimize: ["Animation duration (ms)", "Animation style", "Modern", "Classic"],
   };
   for (const [key, page] of Object.entries(componentPages)) {
     const chinese = page(state);
@@ -234,10 +229,6 @@ test("known component status and recovery messages translate at the point of use
   }
   assert.doesNotMatch(taskbarStatus({ ...initialState(), taskbarStatus: "error", taskbarError: "core-start" }), /[\u3400-\u9fff]/u);
   const state = initialState();
-  state.minimizeStatus = "error";
-  state.minimizeError = "missing-host";
-  state.minimize.systemError = 2;
-  assert.match(minimizeStatus(state), /system error: 2/i);
 });
 
 test("language round trips restore every captured page and leave user data untouched", () => {
@@ -360,8 +351,6 @@ test("all defined component error codes and recovered settings stay reversible",
       "conflict", "discover", "read-appearance", "apply-appearance", "read-auto-hide", "apply-auto-hide",
       "core-start", "core-exited", "core-stop", "cancelled", "recovery", "watch", "system-effects-disabled", "runtime", "framework-install", "core-access-denied",
       "core-restart-required", "core-attach-timeout", "core-effect-unconfirmed", "core-failure"]],
-    ["minimize", minimizeStatus, ["save", "rollback", "invalid-settings", "missing-host", "already-running",
-      "ipc", "host-start", "hook-install", "stop-timeout", "host-exited", "unsupported-architecture", "runtime"]],
   ];
   for (const [scope, status, errors] of cases) {
     for (const error of errors) {
@@ -617,7 +606,6 @@ test("running component DOM retains language through pending, error and confirme
         if (scope === "weather") assert.ok(root.querySelector("#weather-location-mode"));
         if (scope === "clock") assert.equal(root.querySelector("#clock-style span").textContent, english ? "Style 2" : "样式二");
         if (scope === "calendar") assert.equal(root.querySelector("#calendar-theme span").textContent, english ? "Spacious" : "舒展");
-        if (scope === "minimize") assert.equal(root.querySelector("#minimize-engine span").textContent, english ? "Modern" : "现代样式");
         const material = root.querySelector(`#${scope}-material span`);
         if (material) assert.equal(material.textContent, state[scope].material === "frosted-glass"
           ? english ? "Frosted glass" : "磨砂玻璃" : english ? "Liquid glass" : "液态玻璃", scope);
@@ -706,7 +694,7 @@ test("real app language callbacks rerender every component and roll back failed 
     assert.match(find('[data-settings-scope="clock"] .status').textContent, /桌面时钟启动失败/);
     assert.equal(find("#clock-style span").textContent, "样式二");
     assert.deepEqual(commands.filter(command => typeof command === "string" && command !== "v1|performance|resource-snapshot" &&
-      /^v1\|(clock|calendar|performance|almanac|weather|organizer|icons|taskbar|minimize)\|/.test(command)), [],
+      /^v1\|(clock|calendar|performance|almanac|weather|organizer|icons|taskbar)\|/.test(command)), [],
     "switching language never sends component settings or restart commands");
     assert.deepEqual(failures, []);
   } finally {
@@ -837,20 +825,6 @@ test("real app fixed feedback and unavailable module titles switch languages wit
     for (const value of ["zh-CN", "en", "zh-CN"]) {
       language(value);
       const english = value === "en";
-      navigate("minimize");
-      receive({ version: 1, type: "minimize-state", ...initialState().minimize,
-        entries: 0, pendingCleanup: 0, loadStatus: "fresh", error: "", result: "snapshot", saved: false });
-      for (const [id, invalid, chinese, translated] of [
-        ["minimize-durationMs", "49", "动画时长需要填写 50 到 2000 毫秒的整数", "Animation duration must be an integer between 50 and 2000 milliseconds."],
-        ["minimize-unhideDurationMs", "5001", "任务栏显示时长需要填写 0 到 5000 毫秒的整数", "Taskbar display duration must be an integer between 0 and 5000 milliseconds."],
-      ]) {
-        const input = find(`#${id}`), count = commands.length;
-        input.value = invalid;
-        input.dispatchEvent(new Event("change", { bubbles: true }));
-        assert.equal(input.value, "450", "invalid values restore the confirmed native setting");
-        assert.equal(commands.length, count, "invalid values do not send a command");
-        notice(english ? translated : chinese);
-      }
       navigate("icons");
       receive({ version: 1, type: "icons-state", ...initialState().icons,
         loadStatus: "fresh", error: "", result: "snapshot", saved: false });

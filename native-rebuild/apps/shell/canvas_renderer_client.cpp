@@ -19,7 +19,10 @@ bool Client::Start(const std::filesystem::path& exe,const std::wstring& desktop)
     // faulting every multi-megabyte unused queue slot into the working set.
     channel_->magic=Magic;channel_->version=Version;channel_->ownerPid=GetCurrentProcessId();
     job_.Reset(CreateJobObjectW(nullptr,nullptr));JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits{};
-    limits.BasicLimitInformation.LimitFlags=JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+    // Only the renderer is owned by Ayu's lifetime. Games, external apps,
+    // URLs and folders launched by its widgets must never inherit this job.
+    // Keep guaranteed renderer cleanup without killing launched programs.
+    limits.BasicLimitInformation.LimitFlags=JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE|JOB_OBJECT_LIMIT_SILENT_BREAKAWAY_OK;
     if(!job_||!SetInformationJobObject(job_.h,JobObjectExtendedLimitInformation,&limits,sizeof limits)){Stop();return false;}
     SIZE_T bytes=0;InitializeProcThreadAttributeList(nullptr,1,0,&bytes);
     std::vector<std::uint8_t> buffer(bytes);auto* attributes=reinterpret_cast<LPPROC_THREAD_ATTRIBUTE_LIST>(buffer.data());

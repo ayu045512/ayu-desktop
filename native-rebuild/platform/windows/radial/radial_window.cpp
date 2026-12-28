@@ -1,3 +1,4 @@
+#include "platform/windows/widget_ui/visual_frame_timer.h"
 #include "platform/windows/edition.h"
 #include "platform/windows/material/acrylic_background.h"
 #include "platform/windows/radial/radial_window.h"
@@ -56,7 +57,7 @@ struct RadialWindow::Impl {
     HWND window=nullptr;unsigned dpi=96;bool visible=false,frosted=false,transparent=false,acrylic=false,menu=false;
     int hover=-1,pressed=-1;
     std::array<DockSpring,10> iconMotion{};
-    bool iconTimer=false;
+    VisualFrameTimer iconFrames;bool iconTimer=false;
     double lastIconFrame=0;
     std::unique_ptr<WidgetCanvas> canvas;WidgetBitmap bitmap;WidgetMaterialRuntime material;
     LayeredSurface surface;
@@ -64,7 +65,7 @@ struct RadialWindow::Impl {
     ~Impl(){Stop();}
     void Notify(){if(changed)changed();}
     void StopIconMotion(){
-        if(window&&iconTimer)KillTimer(window,IconMotionTimer);
+        if(window&&iconTimer)iconFrames.Stop();
         iconTimer=false;lastIconFrame=0;iconMotion={};
     }
     void UpdateIconMotion(){
@@ -77,8 +78,8 @@ struct RadialWindow::Impl {
             if(!animate)iconMotion[i]={next,0};
             else needed|=iconMotion[i].value!=next||iconMotion[i].velocity!=0;
         }
-        if(needed&&!iconTimer){lastIconFrame=AnimationSeconds();iconTimer=SetTimer(window,IconMotionTimer,16,nullptr)!=0;}
-        else if(!needed&&iconTimer){KillTimer(window,IconMotionTimer);iconTimer=false;}
+        if(needed&&!iconTimer){lastIconFrame=AnimationSeconds();iconTimer=iconFrames.Start(window,IconMotionTimer,16);}
+        else if(!needed&&iconTimer){iconFrames.Stop();iconTimer=false;}
     }
     void AdvanceIconMotion(){
         const double now=AnimationSeconds();
@@ -88,7 +89,7 @@ struct RadialWindow::Impl {
         bool moving=false;
         for(int i=0;i<10;++i)moving|=iconMotion[i].Step(i==hover?target:0.f,dt,26,.78f,.0005f,false);
         if(!Paint(frosted,transparent,acrylic,false)||!moving){
-            KillTimer(window,IconMotionTimer);iconTimer=false;
+            iconFrames.Stop();iconTimer=false;
         }
     }
     bool Create(){
@@ -195,7 +196,7 @@ struct RadialWindow::Impl {
             case RadialShortcut::DismissMessage:if(!self->menu&&self->action)self->action(Dismiss);return 0;
             case RadialShortcut::ReleaseMessage:if(self->action)self->action(Dismiss);return 0;
             case WM_DISPLAYCHANGE:if(self->action)self->action(Dismiss);return 0;
-            case WM_TIMER:if(w==IconMotionTimer){if(self->iconTimer&&self->visible)self->AdvanceIconMotion();return 0;}
+            case WM_TIMER:if(w==IconMotionTimer){const auto frameDone=self->iconFrames.FinishFrame();if(self->iconTimer&&self->visible)self->AdvanceIconMotion();return 0;}
                 if(w==101&&self->action)self->action(101);return 0;
             case LumeMaterialStatusChangedMessage:self->Notify();return 0;
             case WM_NCDESTROY:self->StopIconMotion();SetWindowLongPtrW(hwnd,GWLP_USERDATA,0);if(self->window==hwnd)self->window=nullptr;break;

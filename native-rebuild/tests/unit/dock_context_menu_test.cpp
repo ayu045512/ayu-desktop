@@ -153,7 +153,6 @@ void ToggleLatencyProbe(bool animation = false) {
     Files files;
     dock::Preferences prefs;
     prefs.transparent = true;
-    prefs.animation = animation;
     prefs.lumeVisible = false;
     prefs.showRunning = false;
     wchar_t windows[MAX_PATH]{};
@@ -162,6 +161,12 @@ void ToggleLatencyProbe(bool animation = false) {
     for (const auto& relative : {L"explorer.exe", L"System32\\notepad.exe", L"System32\\Taskmgr.exe"})
         prefs.pinned.push_back((root / relative).u8string());
     Check(dock::Encode(prefs, files.values["toggle-latency.json"]), "encode toggle fixture preferences");
+    if (animation) {
+        auto legacy=nlohmann::json::parse(files.values["toggle-latency.json"]);
+        legacy["animation"]=true; legacy["animateRestore"]=true; legacy["animateLaunch"]=true;
+        legacy["animateClose"]=true; legacy["animationDuration"]=400;
+        files.values["toggle-latency.json"]=legacy.dump();
+    }
     DockSession session(GetModuleHandleW(nullptr), {"toggle-latency.json", true}, {}, {}, {}, [] { return false; }, &files);
     Check(session.Restore() && !session.Running(), "restore disabled toggle fixture");
     for (unsigned cycle = 0; cycle < 4; ++cycle) {
@@ -227,7 +232,8 @@ void RunningAreaScenario() {
     auto legacy = nlohmann::json::parse(files.values["running-area.json"]);
     legacy.erase("showRunning");
     legacy.erase("runningPreview");
-    legacy.erase("animationDuration");
+    legacy["animation"]=true; legacy["animateRestore"]=true; legacy["animateLaunch"]=true;
+    legacy["animateClose"]=true; legacy["animationDuration"]=400;
     legacy.erase("edge");
     legacy.erase("showStartMenu");
     legacy.erase("launchpadEnabled");
@@ -242,7 +248,11 @@ void RunningAreaScenario() {
     Check(session.Snapshot().showRunning, "old configuration without showRunning defaults to enabled");
     Check(session.Restore() && session.Running(), "restore running-area session");
     const auto initial = nlohmann::json::parse(session.State());
-    Check(initial.value("animationDuration", 0) == 400, "missing Dock animation duration defaults to 400 ms");
+    Check(!initial.contains("animation") && !initial.contains("animationDuration"), "retired Genie settings absent from snapshot");
+    const auto migrated=nlohmann::json::parse(files.values["running-area.json"]);
+    Check(!migrated.contains("animation") && !migrated.contains("animationDuration") && migrated.value("enabled",false), "legacy enabled Genie keys are cleaned without losing Dock enable state");
+    for(const auto* retired : {L"v1|dock|animation|true", L"v1|dock|animateRestore|true", L"v1|dock|animationDuration|400"})
+        Check(ui::ParsePageCommand(retired)==PageCommand::Invalid,"retired Genie bridge commands rejected");
     Check(initial.value("showRunning", false), "native snapshot publishes the default running-area state");
     Check(initial.value("edge", "") == "bottom" && initial.value("showStartMenu", false),
           "legacy preferences keep the bottom edge and show Start");
@@ -375,7 +385,7 @@ void RunningAreaScenario() {
           "disabled running area survives session destruction and reopening");
     const auto reset = reopened.HandlePage(PageCommand::DockReset);
     Check(reset.has_value() && nlohmann::json::parse(*reset).value("saved", false) &&
-          reopened.Snapshot().animationDuration == 400 && reopened.Snapshot().runningPreview && reopened.Snapshot().showRunning && reopened.Snapshot().pinned == prefs.pinned && reopened.Snapshot().controlCenter,
+          reopened.Snapshot().runningPreview && reopened.Snapshot().showRunning && reopened.Snapshot().pinned == prefs.pinned && reopened.Snapshot().controlCenter,
           "restore defaults enables the running area and preserves previews, fixed apps and control center");
     const auto resetPreferences=nlohmann::json::parse(files.values["running-area.json"]);
     Check(resetPreferences.value("showRunning", false)&&resetPreferences.value("runningPreview", false),

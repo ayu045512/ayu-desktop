@@ -555,19 +555,18 @@ std::optional<bool> MessengerRunning(const std::string& executable,bool exactIma
     return false;
 }
 bool MessengerInTray(const std::string& executable,bool exactImage=false,HWND verifiedFrame=nullptr) {
+    // Keep the verified identity stable even if a chat frame closes during
+    // Explorer's accessibility queries.
+    DWORD expectedPid=0;
+    if(verifiedFrame)GetWindowThreadProcessId(verifiedFrame,&expectedPid);
     if (!verifiedFrame&&!MessengerRunning(executable,exactImage).value_or(false)) return false;
     const auto name=std::filesystem::u8path(PathKey(executable)).filename().u8string();
     const bool qq=name=="qq.exe"||name=="qqnt.exe";
     using namespace lume::platform::windows::control_center::classic;
-    const auto icons=Read();
-    const Item* match=nullptr;
-    for(const auto& item:icons)if(MessengerIcon(item.label)==(qq?2:1)){
-        if(match)return false;
-        match=&item;
-    }
+    const auto icons=Read(qq&&exactImage);
     const auto expectedOwner=[&](DWORD owner){
-        DWORD expectedPid=0;
-        if(verifiedFrame){GetWindowThreadProcessId(verifiedFrame,&expectedPid);if(!expectedPid||owner!=expectedPid)return false;}
+        if(expectedPid&&owner!=expectedPid)return false;
+        if(verifiedFrame&&!expectedPid&&!(qq&&exactImage))return false;
         const auto image=OrganizerUtf8(ImagePath(owner));
         if (!exactImage) return SameInstalledImage(image,executable);
         DWORD ownSession=0,ownerSession=0;
@@ -575,6 +574,27 @@ bool MessengerInTray(const std::string& executable,bool exactImage=false,HWND ve
             ProcessIdToSessionId(GetCurrentProcessId(),&ownSession)&&
             ProcessIdToSessionId(owner,&ownerSession)&&ownerSession==ownSession;
     };
+    if(qq&&exactImage){
+        // Closing QQ can remove the chat frame and hide its tray coordinates.
+        // Verify each candidate instead of rejecting stale or duplicate labels;
+        // only one distinct Electron notification endpoint may receive a click.
+        std::vector<TrayEndpoint> verified;
+        for(const auto& item:icons)if(MessengerIcon(item.label)==2){
+            auto endpoint=ResolveEndpoint(item,verifiedFrame,expectedOwner);
+            if(!endpoint&&verifiedFrame)endpoint=ResolveEndpoint(item,nullptr,expectedOwner);
+            if(endpoint&&expectedOwner(endpoint->pid)&&ExactQqTrayWindow(endpoint->owner,expectedOwner))
+                verified.push_back(*endpoint);
+        }
+        const auto endpoint=UniqueVerifiedMessengerEndpoint(verified);
+        if(!endpoint||!expectedOwner(endpoint->pid)||!ExactQqTrayWindow(endpoint->owner,expectedOwner))return false;
+        AllowSetForegroundWindow(endpoint->pid);
+        return MessengerActivationEvents(2,[&](UINT event){return DeliverCallback(*endpoint,event);});
+    }
+    const Item* match=nullptr;
+    for(const auto& item:icons)if(MessengerIcon(item.label)==(qq?2:1)){
+        if(match)return false;
+        match=&item;
+    }
     if(!match)return false;
     if(exactImage&&verifiedFrame){
         // Read() just established one matching label; ResolveEndpoint
@@ -584,9 +604,7 @@ bool MessengerInTray(const std::string& executable,bool exactImage=false,HWND ve
         if(!endpoint)endpoint=ResolveEndpoint(*match);
         if(!endpoint||!expectedOwner(endpoint->pid))return false;
         AllowSetForegroundWindow(endpoint->pid);
-        // Electron QQ listens for its native single-click release; Qt Weixin uses double-click.
-        if(qq)return DeliverCallback(*endpoint,WM_LBUTTONDOWN)&&DeliverCallback(*endpoint,WM_LBUTTONUP);
-        return DeliverCallback(*endpoint,WM_LBUTTONDBLCLK);
+        return MessengerActivationEvents(1,[&](UINT event){return DeliverCallback(*endpoint,event);});
     }
     return ActivateVerifiedMessenger(*match,expectedOwner);
 }

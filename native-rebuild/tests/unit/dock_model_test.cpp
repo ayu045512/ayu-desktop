@@ -569,13 +569,6 @@ int main() {
               "Start follows launchpad before the collection preview");
         Check(MoveToDockCollection(grouped, "dock1", {b}, key) == Change::Changed && grouped.pinned.empty() &&
               FindCollection(grouped, "dock1")->paths == std::vector<std::string>{a, b}, "Dock icon moves into collection");
-        grouped.animation = true;
-        const std::string launcher = R"(C:\Apps\Example\Launcher.exe)", uiProgram = R"(C:\Apps\Example\bin\UI.exe)";
-        const auto groupedApps = DockItemsFor(grouped, {}, {{uiProgram, "UI", false, 41, {41, 42}}}, key,
-                                              {}, false, {{"dock1", {launcher}}});
-        Check(groupedApps[2].collectionPrograms == std::vector<std::string>{launcher} &&
-              groupedApps[2].animationWindows == std::vector<std::uint64_t>{41,42},
-              "collection maps a resolved shortcut before launch and all its running UI windows");
         Check(MoveFromDockCollection(grouped, "dock1", a, 0, key) == Change::Changed &&
               grouped.pinned == std::vector<std::string>{a} && FindCollection(grouped, "dock1")->paths == std::vector<std::string>{b},
               "member moves back to Dock without losing its original path");

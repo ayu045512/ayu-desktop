@@ -489,6 +489,7 @@ LRESULT CALLBACK NativeCalendarWindow::WindowProc(HWND w,UINT message,WPARAM wp,
     case kOpenTodo:self->OpenRequestedTodo();return 0;
     case WM_TIMER:
         if(wp==hover_card::Timer){
+            const auto frameDone=self->hoverMotion_.FinishFrame();
             if(!window_layer::ContentVisible(w)||self->stopping_){if(self->hoverMotion_.Reset(w))self->hoverRedrawPending_=true;return 0;}
             if(self->hoverMotion_.Step(w))self->Paint();return 0;
         }

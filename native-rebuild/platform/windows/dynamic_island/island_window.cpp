@@ -1,3 +1,4 @@
+#include "platform/windows/widget_ui/visual_frame_timer.h"
 #include "platform/windows/edition.h"
 #include "platform/windows/dynamic_island/island_window.h"
 #include "platform/windows/widget_ui/widget_hover_settings.h"
@@ -376,6 +377,7 @@ struct IslandWindow::Impl {
     bool calendarPill=false;
     float viewSlide=0;  // Horizontal page offset applied around the expanded content.
     FrameClock clock;
+    VisualFrameTimer toolReorderFrames,calendarFrames,flipFrames,toolArrivalFrames,barsFrames;
     HMONITOR refreshMonitor = nullptr;
     LONGLONG refreshPeriod = 0;
     ULONGLONG refreshRetryAt = 0;
@@ -580,6 +582,9 @@ struct IslandWindow::Impl {
         if (!visible) Show(true);
         Place();
     }
+    void StopSecondaryFrames(){
+        toolReorderFrames.Stop();calendarFrames.Stop();flipFrames.Stop();toolArrivalFrames.Stop();barsFrames.Stop();fastBars=false;
+    }
     void StopClock() {
         if (animating) { animating = false; clock.Pause(); }
         if (hwnd) KillTimer(hwnd, AnimationTimer);
@@ -720,12 +725,15 @@ struct IslandWindow::Impl {
     }
     void Pulse() {
         if (!hwnd) return;
-        if (BarsShown()) SetTimer(hwnd, BarsTimer, notice && notice->voiceCaption ? 30 : 80, nullptr);
-        else KillTimer(hwnd, BarsTimer);
+        // Visible playback/voice bars and rolling lyrics are visual motion;
+        // playback data polling itself stays on the existing low-rate path.
+        if(BarsShown()||(visible&&!suppressed&&fastBars)){
+            barsFrames.Start(hwnd,BarsTimer,notice&&notice->voiceCaption?30:16);
+        }else{barsFrames.Stop();fastBars=false;}
     }
     void Show(bool show) {
         if (!hwnd || visible == show) return;
-        if(!show)StopClockFlip();
+        if(!show){StopClockFlip();StopSecondaryFrames();}
         visible = show;
         Pulse();
         if (!show) { DetachGlass(); ForgetAcrylicWindow(hwnd); window_layer::WantHidden(hwnd); ShowWindow(hwnd, SW_HIDE); return; }
@@ -872,7 +880,7 @@ struct IslandWindow::Impl {
         const auto& media = view.media;
         // Other players publish no spectrum: animate a gentle synthetic beat instead.
         const bool live = std::any_of(media.spectrum.begin(), media.spectrum.end(), [](float v) { return v > .01f; });
-        const float time = static_cast<float>(GetTickCount64() % 100000) / 1000.f;
+        const float time = static_cast<float>(std::fmod(VisualAnimationMilliseconds(),100000.))/1000.f;
         for (int i = 0; i < count; ++i) {
             const auto index = static_cast<std::size_t>(i) * media.spectrum.size() / static_cast<std::size_t>(count);
             const float synthetic = .45f + .35f * std::sin(time * (6.1f + 1.7f * static_cast<float>(i)) + static_cast<float>(i) * 1.9f) *
@@ -895,7 +903,7 @@ struct IslandWindow::Impl {
     static constexpr float RollMilliseconds = 420;
     int lyricIndex = -1, lyricFrom = -1;
     const void* lyricSet = nullptr;
-    ULONGLONG lyricChanged = 0;
+    double lyricChanged = 0;
     bool fastBars = false;
     double Position() const {
         const auto& media = view.media;
@@ -917,12 +925,12 @@ struct IslandWindow::Impl {
         const void* set = view.media.lyrics.get();
         const int index = set ? CueAt(Position()) : -1;
         if (set != lyricSet) { lyricSet = set; lyricIndex = index; lyricFrom = -1; lyricChanged = 0; return; }
-        if (index != lyricIndex) { lyricFrom = lyricIndex; lyricIndex = index; lyricChanged = GetTickCount64(); }
+        if (index != lyricIndex) { lyricFrom = lyricIndex; lyricIndex = index; lyricChanged = VisualAnimationMilliseconds(); }
     }
-    bool Rolling() const { return lyricChanged && GetTickCount64() - lyricChanged < static_cast<ULONGLONG>(RollMilliseconds); }
+    bool Rolling() const { return lyricChanged && VisualAnimationMilliseconds() - lyricChanged < RollMilliseconds; }
     float Roll() const {
         if (!Rolling()) return 1;
-        const float t = std::clamp(static_cast<float>(GetTickCount64() - lyricChanged) / RollMilliseconds, 0.f, 1.f);
+        const float t = std::clamp(static_cast<float>(VisualAnimationMilliseconds() - lyricChanged) / RollMilliseconds, 0.f, 1.f);
         return 1 - (1 - t) * (1 - t) * (1 - t);  // ease out
     }
     bool ShowLyric() {
@@ -966,7 +974,7 @@ struct IslandWindow::Impl {
         }
         // Smooth rolling: repaint every frame while lines move.
         if (!hwnd) return;
-        if (Rolling() && !fastBars) { fastBars = true; SetTimer(hwnd, BarsTimer, 16, nullptr); }
+        if (Rolling() && !fastBars) { fastBars = true; Pulse(); }
         else if (!Rolling() && fastBars) { fastBars = false; Pulse(); }
     }
     void Compact(float w, float h, float alpha) {
@@ -988,7 +996,7 @@ struct IslandWindow::Impl {
             // Five short upright bars stay centered and readable even when paused.
             const auto& media=view.media;
             const bool live=std::any_of(media.spectrum.begin(),media.spectrum.end(),[](float v){return v>.01f;});
-            const float time=static_cast<float>(GetTickCount64()%100000)/1000.f;
+            const float time=static_cast<float>(std::fmod(VisualAnimationMilliseconds(),100000.))/1000.f;
             for(int i=0;i<5;++i) {
                 const float resting=.35f+.45f*(1-std::abs(static_cast<float>(i)-2)/2);
                 const auto sample=static_cast<std::size_t>(i)*(media.spectrum.size()-1)/4;
@@ -1248,8 +1256,8 @@ struct IslandWindow::Impl {
             toolDragOffset,toolMotionAt?static_cast<float>(now-toolMotionAt):.016f,!Animations());
         toolMotionAt=now;
         if(hwnd){
-            if(toolMotion.Active()||toolInteraction.Dragging())SetTimer(hwnd,ToolReorderTimer,16,nullptr);
-            else KillTimer(hwnd,ToolReorderTimer);
+            if(toolMotion.Active()||toolInteraction.Dragging())toolReorderFrames.Start(hwnd,ToolReorderTimer,16);
+            else toolReorderFrames.Stop();
         }
         const auto addHit=[&](WidgetRect r,int action){
             const float right=std::min(w-14,r.x+r.width),bottom=std::min(h-30,r.y+r.height);
@@ -1382,12 +1390,12 @@ struct IslandWindow::Impl {
     }
     void CalendarTick() {
         if(!hwnd)return;
-        if(!CalendarAnimating()){KillTimer(hwnd,CalendarTimer);if(!animating)Place();return;}
+        if(!CalendarAnimating()){calendarFrames.Stop();if(!animating)Place();return;}
         if(!animating)Place();
     }
     double StartCalendarMotion() {
         if(!hwnd||!Animations())return -1;
-        SetTimer(hwnd,CalendarTimer,15,nullptr);
+        calendarFrames.Start(hwnd,CalendarTimer,15);
         return Seconds();
     }
     void ShiftCalendarMonth(int step) {
@@ -1734,16 +1742,16 @@ struct IslandWindow::Impl {
             page==IslandPage::Music&&display.clockStyle==IslandClockStyle::Flip&&
             dynamic_island::HasExpandedWidget(display.expandedWidgets,dynamic_island::ExpandedWidget::Clock);
     }
-    void StopClockFlip(){clockFlip.Stop();if(hwnd)KillTimer(hwnd,ClockFlipTimer);}
+    void StopClockFlip(){clockFlip.Stop();if(hwnd)flipFrames.Stop();}
     void TickClockFlip(){
-        const auto now=GetTickCount64();
+        const auto now=static_cast<ULONGLONG>(VisualAnimationMilliseconds());
         if(clockFlip.Observe(compactData.time,now,ClockFlipShown())){
             // A short-lived timer for this transition only; no idle polling or worker.
-            if(!SetTimer(hwnd,ClockFlipTimer,16,nullptr))clockFlip.Stop();
-        }else if(!clockFlip.Active(now))KillTimer(hwnd,ClockFlipTimer);
+            if(!flipFrames.Start(hwnd,ClockFlipTimer,16))clockFlip.Stop();
+        }else if(!clockFlip.Active(now))flipFrames.Stop();
     }
     void ClockCard(WidgetRect card,float alpha) {
-        const auto now=GetTickCount64();
+        const auto now=static_cast<ULONGLONG>(VisualAnimationMilliseconds());
         const bool flipping=ClockFlipShown()&&clockFlip.Active(now);
         DrawIslandClockCard(*canvas,card,compactData.time,view.english,display.clockStyle,alpha,
             flipping?&clockFlip.previous:nullptr,flipping?clockFlip.Progress(now):1.f);
@@ -2836,7 +2844,7 @@ struct IslandWindow::Impl {
         performanceTarget = nullptr;
         performance.Stop();
         performanceSample.reset();
-        StopClock();
+        StopClock();StopSecondaryFrames();
         InvalidateDisplayTiming();
         WatchOutside(false);
         DetachGlass();
@@ -2890,7 +2898,7 @@ struct IslandWindow::Impl {
         if(next&&copyFeedback&&tools->clipboardEnabled){page=IslandPage::Clipboard;homeSelectedExplicitly=false;}
         copyFeedback=false;copiedHit=-1;KillTimer(hwnd,CopyFeedbackTimer);SyncNoticeLayer();
         if(!next)SetHistoryDetail(0);
-        StopClockFlip();GetLocalTime(&compactData.time);clockFlip.Observe(compactData.time,GetTickCount64(),false);
+        StopClockFlip();GetLocalTime(&compactData.time);clockFlip.Observe(compactData.time,static_cast<ULONGLONG>(VisualAnimationMilliseconds()),false);
         if (next && notice && notice->transient && !notificationDetail) ClearNotifications();
         expanded = next;
         if (next) {
@@ -3052,7 +3060,7 @@ struct IslandWindow::Impl {
         }
         fileDragOver=false;fileDragCount=0;stagedCount=static_cast<unsigned>(paths.size());
         fileArrivalAt=Animations()?Seconds():-1;
-        if(fileArrivalAt>=0)SetTimer(hwnd,ToolMotionTimer,16,nullptr);
+        if(fileArrivalAt>=0)toolArrivalFrames.Start(hwnd,ToolMotionTimer,16);
         SetTimer(hwnd,StageFeedbackTimer,1800,nullptr);
         copiedHit=-1;SyncFileIcons();NotifyTools();OpenFileTray();Activity();Animate();return true;
     }
@@ -3373,7 +3381,7 @@ struct IslandWindow::Impl {
                 self->PresentNotice(false);
                 self->copyFeedback=false;self->copiedHit=-1;self->notice.reset();self->queued.clear();self->SyncNoticeLayer();
                 self->expanded=self->hoverExpanded=self->notificationDetail=false;self->WatchOutside(false);
-                self->DetachGlass();self->clock.Pause();self->animating=false;
+                self->DetachGlass();self->clock.Pause();self->StopSecondaryFrames();self->animating=false;
                 ForgetAcrylicWindow(hwnd);
             }
             return 0;
@@ -3425,15 +3433,20 @@ struct IslandWindow::Impl {
                 KillTimer(hwnd,CopyFeedbackTimer);self->copyFeedback=false;self->copiedHit=-1;self->SyncNoticeLayer();self->Animate();return 0;
             case ClipboardRetryTimer:
                 KillTimer(hwnd,ClipboardRetryTimer);self->CaptureClipboardText();return 0;
-            case ToolMotionTimer:
+            case ToolMotionTimer: {
+                const auto frameDone=self->toolArrivalFrames.FinishFrame();
+                if(!self->toolArrivalFrames.Active())return 0;
                 if(self->fileArrivalAt<0||Seconds()-self->fileArrivalAt>.42){
-                    KillTimer(hwnd,ToolMotionTimer);self->fileArrivalAt=-1;self->arrivingFiles.clear();
+                    self->toolArrivalFrames.Stop();self->fileArrivalAt=-1;self->arrivingFiles.clear();
                 }
                 if(self->expanded&&self->page==IslandPage::Files&&!self->animating)self->Place();return 0;
+            }
             case StageFeedbackTimer:
                 KillTimer(hwnd,StageFeedbackTimer);self->stagedCount=0;
                 if(self->expanded&&self->page==IslandPage::Files&&!self->animating)self->Place();return 0;
-            case ToolReorderTimer:
+            case ToolReorderTimer: {
+                const auto frameDone=self->toolReorderFrames.FinishFrame();
+                if(!self->toolReorderFrames.Active())return 0;
                 if(self->toolInteraction.Dragging()&&(GetAsyncKeyState(VK_ESCAPE)&0x8000)){self->EndToolDrag(false);return 0;}
                 if(const int direction=self->ToolScrollDirection();direction&&Seconds()-self->toolScrollAt>=.16){
                     auto& offset=self->page==IslandPage::Clipboard?self->clipboardOffset:self->fileOffset;
@@ -3441,8 +3454,9 @@ struct IslandWindow::Impl {
                     self->toolScrollAt=Seconds();self->PreviewToolDrag();
                 }
                 if(self->expanded&&self->ToolPage()&&!self->animating)self->Place();
-                else if(!self->expanded||!self->ToolPage())KillTimer(hwnd,ToolReorderTimer);
+                else if(!self->expanded||!self->ToolPage())self->toolReorderFrames.Stop();
                 return 0;
+            }
             case TickTimer:
                 if (window_layer::balancedIdle) {
                     self->SyncPerformance();
@@ -3465,20 +3479,28 @@ struct IslandWindow::Impl {
                 if (self->act) self->act(dynamic_island::Action::Tick);
                 return 0;
             case AnimationTimer: self->Frame(); return 0;
-            case CalendarTimer: self->CalendarTick(); return 0;
-            case ClockFlipTimer:
+            case CalendarTimer: {
+                const auto frameDone=self->calendarFrames.FinishFrame();
+                if(!self->calendarFrames.Active())return 0; self->CalendarTick(); return 0;
+            }
+            case ClockFlipTimer: {
+                const auto frameDone=self->flipFrames.FinishFrame();
+                if(!self->flipFrames.Active())return 0;
                 if(!self->ClockFlipShown()){self->StopClockFlip();return 0;}
-                if(!self->clockFlip.Active(GetTickCount64()))self->StopClockFlip();
+                if(!self->clockFlip.Active(static_cast<ULONGLONG>(VisualAnimationMilliseconds())))self->StopClockFlip();
                 if(!self->animating)self->Place();
                 return 0;
-            case BarsTimer:
-                if (!self->BarsShown()) {
+            }
+            case BarsTimer: {
+                const auto frameDone=self->barsFrames.FinishFrame();
+                if (!self->BarsShown()&&!(self->visible&&!self->suppressed&&self->fastBars&&self->Rolling())) {
                     // Commit the final caption even when audio could not start.
                     if (self->notice && self->notice->voiceCaption && !self->animating) self->Place();
-                    KillTimer(hwnd, BarsTimer);
+                    self->barsFrames.Stop();self->fastBars=false;
                 }
                 else if (!self->animating) self->Place();  // A running animation already redraws.
                 return 0;
+            }
             case HoverTimer:
                 KillTimer(hwnd, HoverTimer);
                 if (self->display.hoverExpand&&self->hovered&&!self->suppressed&&!self->menuOpen&&

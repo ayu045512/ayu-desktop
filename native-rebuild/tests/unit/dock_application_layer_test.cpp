@@ -152,6 +152,23 @@ int HandoffRecoveryScenario() {
     Check(NativeHandoff(fullscreen,true,DockOwner::Dock)==DockOwner::Fullscreen,"direct fullscreen protects game");
     Check(NativeHandoff(tray,true,DockOwner::Fullscreen)==DockOwner::Fullscreen,"transient shell focus preserves visible fullscreen game");
     Check(NativeHandoff(nullptr,false,DockOwner::Fullscreen)==DockOwner::Fullscreen,"hidden-taskbar preference also protects visible fullscreen during focus gap");
+    // A small foreground app must not reveal Explorer just because a
+    // maximized window is visible in the inventory BELOW the fullscreen game.
+    ShowWindow(max,SW_RESTORE);ShowWindow(max,SW_MAXIMIZE);
+    constexpr UINT zorder=SWP_NOMOVE|SWP_NOSIZE|SWP_NOACTIVATE;
+    SetWindowPos(fullscreen,HWND_TOP,0,0,0,0,zorder);
+    SetWindowPos(smallApp,HWND_TOP,0,0,0,0,zorder);
+    Check(NativeHandoff(smallApp,true,DockOwner::Fullscreen)==DockOwner::Fullscreen,
+          "small foreground window over fullscreen game keeps native taskbar hidden even with maximized app below");
+    Check(NativeHandoff(smallApp,false,DockOwner::Fullscreen)==DockOwner::Fullscreen,
+          "hidden-taskbar mode still protects the fullscreen background");
+    SetWindowPos(max,HWND_TOP,0,0,0,0,zorder);
+    SetWindowPos(smallApp,HWND_TOP,0,0,0,0,zorder);
+    Check(NativeHandoff(smallApp,true,DockOwner::Fullscreen)==DockOwner::Windows,
+          "ordinary maximized window above game still keeps native taskbar");
+    Check(NativeHandoff(max,true,DockOwner::Fullscreen)==DockOwner::Windows,
+          "foreground maximized ordinary window retains native taskbar");
+    ShowWindow(max,SW_MINIMIZE);
     ShowWindow(fullscreen,SW_MINIMIZE);
     Check(NativeHandoff(tray,false,DockOwner::Fullscreen)==DockOwner::Dock,"minimized game releases ownership");
     control_center::tray_handoff::Start(tray);
@@ -420,6 +437,27 @@ int HiddenTaskbarScenario() {
           "native preference preserves an explicitly configured temporary summon");
     dock.RestoreDesktopLayer();
     BelowApplication(dock,app,"ending an explicit native-mode summon restores the normal desktop layer");
+    // A real fullscreen owner hides the native-mode Dock by default, but a
+    // deliberate keyboard summon should temporarily override that suppression.
+    lume::taskbar::dockOwner=DockOwner::Fullscreen;
+    dock.SyncTaskbarOwner();
+    Check(!IsWindowVisible(icons)&&!IsWindowVisible(bar),"native-mode fullscreen owner hides both Dock layers");
+    Check(!dock.SummonTemporarily(false),"edge summon cannot override fullscreen owner");
+    Check(dock.SummonTemporarily(true)&&IsWindowVisible(icons)&&IsWindowVisible(bar),"keyboard summon overrides fullscreen owner");
+    dock.RefreshDesktopLayer();
+    Check(dock.IsTemporarilySummoned()&&IsWindowVisible(icons)&&IsWindowVisible(bar),"explicit fullscreen summon survives restack");
+    dock.RestoreDesktopLayer();
+    Check(!IsWindowVisible(icons)&&!IsWindowVisible(bar),"ending keyboard summon restores fullscreen suppression");
+    Check(dock.SummonTemporarily(true),"fullscreen keyboard summon can be repeated");
+    lume::taskbar::dockOwner=DockOwner::Windows;
+    dock.SyncTaskbarOwner();
+    Check(!dock.IsTemporarilySummoned()&&!IsWindowVisible(icons)&&!IsWindowVisible(bar),
+          "Windows ownership dismisses the explicit fullscreen summon");
+    lume::taskbar::dockOwner=DockOwner::Fullscreen;
+    dock.SyncTaskbarOwner();
+    Check(!IsWindowVisible(icons)&&!IsWindowVisible(bar),"return to fullscreen does not resurrect dismissed Dock");
+    lume::taskbar::dockOwner=DockOwner::Dock;
+    dock.SyncTaskbarOwner();
     const UINT order=SWP_NOMOVE|SWP_NOSIZE|SWP_NOACTIVATE;
     desktop_level::foregroundDesktop=host;
     SetWindowPos(host,HWND_TOP,0,0,0,0,order);

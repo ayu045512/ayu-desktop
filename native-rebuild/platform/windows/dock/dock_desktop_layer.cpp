@@ -154,6 +154,10 @@ void DockDesktopLayer::Place() {
         SetTimer(icons_,FallbackTimer,180,nullptr);return;
     }
     if (Blocked()) {
+        if (summonFullscreenBypass_) {
+            window_layer::SetFullscreenBypass(icons_, false);
+            window_layer::SetFullscreenBypass(bar_, false);
+        }
         summoned_ = summonFullscreenBypass_ = false;
         covered_ = true;
         KillTimer(icons_, FallbackTimer);
@@ -303,7 +307,7 @@ void DockDesktopLayer::Place() {
 }
 bool DockDesktopLayer::Summon(bool allowFullscreen) {
     if (!icons_ || !bar_ || desktopOnlyDock_) return false;
-    if (Blocked()) { Place(); return false; }
+    if (Blocked() && !(allowFullscreen && fullscreenSummonAllowed_)) { Place(); return false; }
     if (allowFullscreen) {
         if (!window_layer::SetFullscreenBypass(icons_, true)) return false;
         if (!window_layer::SetFullscreenBypass(bar_, true)) {

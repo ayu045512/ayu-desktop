@@ -22,8 +22,6 @@ export const components=[
   {scope:'organizer',controls:['organizer-material']},
   {scope:'icons',controls:['icons-autoHide','icons-delay','icons-restoreOnInput']},
   {scope:'taskbar',controls:['taskbar-transparent','taskbar-autoHide']},
-  {scope:'minimize',controls:['minimize-durationMs','minimize-restore','minimize-launch',
-    'minimize-multiMonitor','minimize-unhideTaskbar','minimize-unhideDurationMs','minimize-engine']},
 ];
 const stylesheets=['reference.css','titlebar.css','app.css','clock.css','calendar.css','radial.css','settings-frame.css','dynamic-island.css','island-notifications.css','todo-board.css','ayu-icons.css','application-settings.css','music.css','interaction-motion.css'];
 const ui=path.resolve(fileURLToPath(new URL('../',import.meta.url)));
@@ -47,9 +45,6 @@ function componentMessage(scope,enabled,{error='',applied=false}={}) {
     registeredTaskbars:enabled?1:0,backgrounds:enabled?1:0,appliedTaskbars:enabled&&!error?1:0,
     hideApplied:false,effectiveAutoHide:false,fullyHidden:false};
   if(scope==='icons')return {...common,type:'icons-state',...preferences,desktops:preferences.running?1:0};
-  if(scope==='minimize')return {...common,type:'minimize-state',...preferences,
-    x64:preferences.running,x86:false,hosts:preferences.running?1:0,hooks:preferences.running?2:0,
-    entries:0,pendingCleanup:0};
   if(scope==='organizer')preferences.collections=preferences.collections.map(item=>
     ({...item,enabled,running:preferences.running}));
   const weather=scope==='weather'?{loading:false,weatherError:'',cacheWriteFailed:false,hasWeather:false,

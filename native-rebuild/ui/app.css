@@ -779,6 +779,9 @@ select {
 .dock-shortcut-record:hover:not(:disabled),.dock-shortcut-record:focus-visible {color:#fff;}
 .dock-shortcut-field:focus-within {border-color:var(--beauty-accent);}
 .dock-shortcut-record:disabled {cursor:default;}
+.dock-shortcut-alt {flex:0 0 auto;padding:2px 5px;border:1px solid rgba(255,255,255,.15);border-radius:5px;background:rgba(255,255,255,.06);color:rgba(255,255,255,.85);font:inherit;font-size:11px;white-space:nowrap;}
+.dock-shortcut-alt:hover:not(:disabled){background:rgba(255,255,255,.15);}
+.dock-shortcut-alt:disabled{opacity:.45;}
 .dock-shortcut-clear {display:grid;place-items:center;flex:0 0 18px;width:18px;height:18px;padding:0;border:0;border-radius:50%;background:#969ba2;color:#282b30;font-size:15px;line-height:1;}
 .dock-shortcut-clear:hover:not(:disabled) {background:#c4c8ce;}
 .dock-shortcut-clear:disabled {opacity:.45;}

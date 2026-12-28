@@ -20,7 +20,6 @@ inline constexpr int Columns = 7, Rows = 3, PageSize = Columns * Rows;
 // Appearance values are integer DIPs/percentages so the settings page can
 // adjust them one unit at a time.
 inline constexpr int MinIconScale = 50, MaxIconScale = 120, DefaultIconScale = 100;
-inline constexpr int DefaultAnimationDurationMs = 400;
 inline constexpr int DefaultReflectionRatio = 50, DefaultReflectionTransparency = 50;
 inline constexpr int MinPosition = 0, MaxPosition = 100, DefaultPosition = 50;
 inline constexpr int MinBottomOffset = 0, MaxBottomOffset = 160, DefaultBottomOffset = 0;
@@ -85,8 +84,6 @@ struct Preferences {
     bool showNotificationArea = true;
     bool showRunning = true;   // separate running-app section; pinned running state is retained
     bool runningPreview = false;
-    bool animation = false, animateRestore = true, animateLaunch = true, animateClose = true;
-    int animationDuration = DefaultAnimationDurationMs;
     bool showStartMenu = true;
     bool launchpadEnabled = true;
     Edge edge = Edge::Bottom;

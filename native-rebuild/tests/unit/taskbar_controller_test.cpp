@@ -240,6 +240,19 @@ int main() {
             Check(c.Tick()&&!port.fullyHidden&&port.styledRestores==static_cast<unsigned>(i+1)&&port.writes==0,
                   "native reveal keeps style and does not change system work area");
         }
+        // Locked fullscreen Start reveal retains transparent material without
+        // repeating a visibility restore or changing Windows auto-hide.
+        dockOwner=DockOwner::Fullscreen;c.SetAutoHideDemand(true);
+        Check(c.Tick()&&port.fullyHidden&&port.windows[0].accent==2,"full-screen protection retains native accent");
+        fullscreenStartReveal=true;dockOwner=DockOwner::Windows;c.SetAutoHideDemand(false);
+        const auto beforeStart=port.styledRestores;
+        Check(c.Tick()&&!port.fullyHidden&&port.windows[0].accent==2&&port.styledRestores==beforeStart+1&&port.writes==0,
+              "fullscreen Start styles native taskbar before reveal");
+        Check(c.Tick()&&c.Tick()&&port.styledRestores==beforeStart+1&&port.writes==0,
+              "repeated Start maintenance does not re-show or toggle auto-hide");
+        fullscreenStartReveal=false;dockOwner=DockOwner::Fullscreen;c.SetAutoHideDemand(true);
+        Check(c.Tick()&&port.fullyHidden&&port.windows[0].accent==2&&port.writes==0,
+              "dismiss Start returns to hidden without changing material");
         maximizedTaskbarMode=MaximizedTaskbarMode::Hidden;dockOwner=DockOwner::Dock;c.SetAutoHideDemand(true);
         Check(c.Tick()&&port.fullyHidden&&port.autoHide&&c.Journal().ownsAutoHide,
               "no-taskbar mode owns auto-hide once to release the Windows work area");
@@ -501,6 +514,26 @@ int main() {
             Check(first.Tick()&&lifecyclePort.autoHide&&lifecyclePort.fullyHidden,"Dock retains independent fully-hidden policy");
             dockOwner=DockOwner::Windows;first.SetAutoHideDemand(false);
             Check(first.Tick()&&lifecyclePort.autoHide&&!lifecyclePort.fullyHidden,"Windows owner keeps explicit edge auto-hide but restores visibility receipts");
+            // Actual fullscreen Start handoff changes only effective visibility.
+            dockOwner=DockOwner::Fullscreen;first.SetAutoHideDemand(true);
+            Check(first.Tick()&&lifecyclePort.fullyHidden,"fullscreen suppresses native taskbar");
+            Check(!FullscreenStartReveal(DockOwner::Fullscreen,false,false)&&
+                  !FullscreenStartReveal(DockOwner::Inactive,false,true)&&
+                  FullscreenStartReveal(DockOwner::Dock,false,true)&&
+                  FullscreenStartReveal(DockOwner::PreparingDock,false,true)&&
+                  FullscreenStartReveal(DockOwner::Windows,false,true)&&
+                  FullscreenStartReveal(DockOwner::Fullscreen,false,true)&&
+                  FullscreenStartReveal(DockOwner::Windows,true,true)&&
+                  !FullscreenStartReveal(DockOwner::Windows,true,false),"verified Start transition policy");
+            fullscreenStartReveal=true;dockOwner=DockOwner::Windows;first.SetAutoHideDemand(false);
+            Check(first.Tick()&&!lifecyclePort.fullyHidden&&first.Journal().preferences==prefs&&
+                  lifecyclePort.autoHide==original,"Start temporarily releases app-owned hide without saving preferences");
+            const auto revealWrites=lifecyclePort.writes;
+            Check(first.Tick()&&first.Tick()&&lifecyclePort.writes==revealWrites&&!lifecyclePort.fullyHidden,
+                  "no repeated system auto-hide writes during verified Start");
+            fullscreenStartReveal=false;dockOwner=DockOwner::Fullscreen;first.SetAutoHideDemand(true);
+            Check(first.Tick()&&lifecyclePort.fullyHidden&&lifecyclePort.autoHide&&first.Journal().preferences==prefs,
+                  "dismissed Start restores fullscreen suppression");
             dockOwner=DockOwner::Inactive;
             Check(first.Shutdown()&&lifecyclePort.autoHide==original&&first.Journal().preferences==prefs&&!first.Snapshot().pendingRecovery,
                 "shutdown restores pre-session auto-hide without erasing the saved switch");

@@ -23,9 +23,9 @@ bool TransientNativeReveal(taskbar::Error error) {
 }
 bool UnlockedStartAccent(const taskbar::Status& s) {
     return s.mode==taskbar::Mode::Classic && s.preferences.enabled && s.preferences.transparentTaskbar &&
-        !s.preferences.autoHideTaskbar && taskbar::editionUnlocked.load() &&
+        (taskbar::fullscreenStartReveal.load()||(!s.preferences.autoHideTaskbar&&taskbar::editionUnlocked.load())) &&
         taskbar::dockOwner.load()==taskbar::DockOwner::Windows &&
-        taskbar::SelectsNativeTaskbar(taskbar::maximizedTaskbarMode.load()) &&
+        (taskbar::fullscreenStartReveal.load()||taskbar::SelectsNativeTaskbar(taskbar::maximizedTaskbarMode.load())) &&
         taskbar_start_surface::Active(GetForegroundWindow());
 }
 bool StartAccentTransient(taskbar::Error error) {
@@ -212,12 +212,12 @@ struct TaskbarRuntime::Impl {
             const bool win11Reveal=revealMode==taskbar::Mode::Windows11X64||revealMode==taskbar::Mode::Windows11Arm64;
             const bool nativeRevealActive=nativeRevealDeadline>GetTickCount64() && !demand &&
                 taskbar::dockOwner.load()==taskbar::DockOwner::Windows &&
-                (taskbar::SelectsNativeTaskbar(taskbar::maximizedTaskbarMode.load()) ||
+                (taskbar::fullscreenStartReveal.load() || taskbar::SelectsNativeTaskbar(taskbar::maximizedTaskbarMode.load()) ||
                  (win11Reveal&&taskbar::editionUnlocked.load())) &&
                 (revealMode==taskbar::Mode::Classic||win11Reveal);
             const auto revealError=controller->Snapshot().error;
             const bool manualPriority=nativeRevealActive&&manualStarted&&GetTickCount64()-manualStarted<ManualFullscreenPriorityMs&&
-                taskbar::editionUnlocked.load()&&!cancel.load();
+                (taskbar::fullscreenStartReveal.load()||taskbar::editionUnlocked.load())&&!cancel.load();
             // A transient accent discovery failure must not postpone visibility
             // once the existing native surface is ready to be restored. The
             // controller still verifies owner, auto-hide, receipt and style.

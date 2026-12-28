@@ -1064,6 +1064,8 @@ endif()
 lume_enable_native_warnings(lume-desktop-application-test)
 add_dependencies(lume-desktop-application-test lume-ui-assets)
 add_test(NAME lume-desktop-application-test COMMAND lume-desktop-application-test)
+add_test(NAME lume-operation-failure-navigation-test COMMAND lume-desktop-application-test 8)
+set_tests_properties(lume-operation-failure-navigation-test PROPERTIES TIMEOUT 40 RUN_SERIAL TRUE)
 set_tests_properties(lume-desktop-application-test PROPERTIES TIMEOUT 180 RUN_SERIAL TRUE)
 
 add_executable(lume-desktop-music-preferences-test desktop_music_preferences_test.cpp)

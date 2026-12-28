@@ -21,7 +21,7 @@ Preferences Controller::Effective() const {
     if (owner == DockOwner::Windows) {
         // Preserve the explicit session preference while Windows owns the bar.
         // Dock's transient full-hide ends here, not the user's edge auto-hide.
-        value.autoHideTaskbar=record_.preferences.enabled&&record_.preferences.autoHideTaskbar&&!trayReveal_;
+        value.autoHideTaskbar=record_.preferences.enabled&&record_.preferences.autoHideTaskbar&&!trayReveal_&&!fullscreenStartReveal.load();
         value.hideBehavior=HideBehavior::AutoHide;
         return value;
     }
@@ -128,11 +128,12 @@ bool Controller::RestoreHiding() {
     Error failure = Error::None;
     // Keep these recoveries independent: a missing secondary screen or a
     // failed visibility restore must not leave global auto-hide enabled.
-    const bool styled=stableNativeHidden_&&dockOwner.load()==DockOwner::Windows&&
+    const bool styled=(stableNativeHidden_||(fullscreenStartReveal.load()&&mode_==Mode::Classic))&&dockOwner.load()==DockOwner::Windows&&
         record_.preferences.enabled&&record_.preferences.transparentTaskbar;
     // Win11 applies ABM_SETSTATE asynchronously; show the native window after it.
     const bool win11=(mode_==Mode::Windows11X64||mode_==Mode::Windows11Arm64)&&dockOwner.load()==DockOwner::Windows;
-    if (!win11) {
+    const bool startAfterAutoHide=fullscreenStartReveal.load()&&dockOwner.load()==DockOwner::Windows;
+    if (!win11&&!startAfterAutoHide) {
         if (!ApplyVisibility(false,false,styled)) failure = error_;
         else stableNativeHidden_=false;
     }
@@ -147,7 +148,7 @@ bool Controller::RestoreHiding() {
         }
         if (failure == Error::None) failure = error;
     }
-    if (win11 && !ApplyVisibility(false,false,styled) && failure==Error::None) failure=error_;
+    if ((win11||startAfterAutoHide) && !ApplyVisibility(false,false,styled) && failure==Error::None) failure=error_;
     return failure == Error::None ? true : Fail(failure);
 }
 bool Controller::ApplyHiding(const Preferences& preferences) {
@@ -219,7 +220,7 @@ void Controller::ConfirmNativeReveal() {
     const bool win11=mode_==Mode::Windows11X64||mode_==Mode::Windows11Arm64;
     if (win11) {
         if (dockOwner.load()!=DockOwner::Windows ||
-            (!editionUnlocked.load()&&!SelectsNativeTaskbar(maximizedTaskbarMode.load())) ||
+            (!fullscreenStartReveal.load()&&!editionUnlocked.load()&&!SelectsNativeTaskbar(maximizedTaskbarMode.load())) ||
             Effective().autoHideTaskbar || record_.ownsAutoHide || !record_.hiddenTaskbars.empty()) return;
         // A disabled beauty preference may have released the visibility port.
         const bool temporary=!acquired_;
@@ -241,8 +242,9 @@ void Controller::ConfirmNativeReveal() {
         if (temporary) { port_.Release(); acquired_=false; transparencyAcquired_=false; }
         return;
     }
-    if (!acquired_ || mode_!=Mode::Classic || !UsesStableNativeBackdrop(maximizedTaskbarMode.load()) ||
-        dockOwner.load()!=DockOwner::Windows || record_.preferences.autoHideTaskbar ||
+    if (!acquired_ || mode_!=Mode::Classic ||
+        (!fullscreenStartReveal.load()&&!UsesStableNativeBackdrop(maximizedTaskbarMode.load())) ||
+        dockOwner.load()!=DockOwner::Windows || Effective().autoHideTaskbar ||
         record_.ownsAutoHide || !record_.hiddenTaskbars.empty()) return;
     bool autoHidden=true;
     if (port_.ReadAutoHide(autoHidden)!=Error::None || autoHidden) return;
@@ -267,16 +269,16 @@ void Controller::ConfirmNativeReveal() {
 }
 void Controller::RefreshUnlockedStartAccent() {
     if (!acquired_ || !transparencyAcquired_ || mode_!=Mode::Classic ||
-        !editionUnlocked.load() || dockOwner.load()!=DockOwner::Windows ||
-        !SelectsNativeTaskbar(maximizedTaskbarMode.load()) ||
+        (!fullscreenStartReveal.load()&&!editionUnlocked.load()) || dockOwner.load()!=DockOwner::Windows ||
+        (!fullscreenStartReveal.load()&&!SelectsNativeTaskbar(maximizedTaskbarMode.load())) ||
         !record_.preferences.enabled || !record_.preferences.transparentTaskbar ||
-        record_.preferences.autoHideTaskbar || record_.ownsAutoHide ||
+        Effective().autoHideTaskbar || record_.ownsAutoHide ||
         !record_.hiddenTaskbars.empty())return;
     // Discovery may fail during Explorer's Start redraw even though the old
     // HWND is usable. MakeTransparent revalidates HWND, PID and creation time;
     // never discard or replace the durable original based on this fallback.
     for(const auto& a:record_.appearances){
-        if(!editionUnlocked.load()||dockOwner.load()!=DockOwner::Windows)return;
+        if((!fullscreenStartReveal.load()&&!editionUnlocked.load())||dockOwner.load()!=DockOwner::Windows)return;
         port_.MakeTransparent(a);
     }
 }

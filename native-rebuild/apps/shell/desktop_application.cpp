@@ -27,7 +27,6 @@
 #include "apps/shell/organizer_archive_settings.h"
 #include "apps/shell/desktop_icons_session.h"
 #include "apps/shell/taskbar_session.h"
-#include "apps/shell/minimize_animation_session.h"
 #include "apps/shell/music_preferences_session.h"
 #include "apps/shell/music_library_coordinator.h"
 #include "apps/shell/notes_session.h"
@@ -55,6 +54,7 @@
 #include "platform/windows/shell_activation.h"
 #include "platform/windows/music_system_fonts.h"
 #include "platform/windows/widget_ui/desktop_level.h"
+#include "platform/windows/widget_ui/operation_warning_popup.h"
 #include "platform/windows/widget_ui/LumeWidgetPositionEditor.h"
 #include "apps/shell/picker_graphics.h"
 #include "apps/shell/widget_instances.h"
@@ -124,13 +124,6 @@ TaskbarPaths TaskbarConfiguration(const DesktopApplicationOptions& options) {
     auto paths=options.taskbarPaths;
     if(options.verification)paths.allowSystemEffects=false;
     return paths;
-}
-MinimizeAnimationScope AnimationScope(const DesktopApplicationOptions& options) {
-    if(!options.verification)return {};
-    auto scope=options.verificationMinimizeScope;
-    // An omitted verification fixture must never install desktop-wide hooks.
-    if(!scope.threadId){scope.threadId=GetCurrentThreadId();scope.processId=GetCurrentProcessId();}
-    return scope;
 }
 WallpaperSessionOptions WallpaperOptions(const DesktopApplicationOptions& options,
     const application_settings::Preferences::PerformanceSettings& performanceSettings) {
@@ -452,7 +445,7 @@ struct DesktopApplication::State {
         clock(this->options.clockPreferencesPath,ui::PageCommand::ClockInstanceFirst,ui::PageCommand::ClockEnable,
             [this](const std::wstring& message,bool attention){
                 if(exiting)return;
-                Post(message);if(attention)Open(ManagerPage::Clock);Wake();},
+                Post(message);if(attention)PresentOperationFailure(message);Wake();},
             [this,instance](std::string path,ClockSession::Notify notify){
                 const auto open=[this,file=path]{if(!exiting){clock.Show(file);Open(ManagerPage::Clock);}};
                 // The first time widget lives in the application's settings
@@ -471,7 +464,7 @@ struct DesktopApplication::State {
                 },std::move(notify),open);},
             [](const ClockSession& session){return session.Snapshot().enabled;}),todos(std::make_shared<TodoSession>(this->options.calendarPreferencesPath)),
         calendar(this->options.calendarPreferencesPath,ui::PageCommand::CalendarInstanceFirst,ui::PageCommand::CalendarEnable,
-            [this](const std::wstring& message,bool attention){Post(message);if(remindersStarted)reminders.UpdateAppearance(Appearance());if(attention)Open(ManagerPage::Calendar);Wake();},
+            [this](const std::wstring& message,bool attention){Post(message);if(remindersStarted)reminders.UpdateAppearance(Appearance());if(attention)PresentOperationFailure(message);Wake();},
             [this,instance](std::string path,CalendarSession::Notify notify){
                 auto open=[this,file=path]{calendar.Show(file);Open(ManagerPage::Calendar);};
                 auto session=std::make_unique<CalendarSession>(instance,std::move(path),std::move(notify),std::move(open),todos);
@@ -531,7 +524,7 @@ struct DesktopApplication::State {
                 return std::make_unique<AlmanacSession>(instance,std::move(path),std::move(notify),std::move(open));},
             [](const AlmanacSession& session){return session.Snapshot().enabled;}),
         weather(this->options.weatherPreferencesPath,ui::PageCommand::WeatherInstanceFirst,ui::PageCommand::WeatherEnable,
-            [this](const std::wstring& message,bool attention){Post(message);if(attention)Open(ManagerPage::Weather);dynamicIsland.RefreshWeather();RefreshCalendarWeather();Wake();},
+            [this](const std::wstring& message,bool attention){Post(message);if(attention)PresentOperationFailure(message);dynamicIsland.RefreshWeather();RefreshCalendarWeather();Wake();},
             [this,instance](std::string path,WeatherSession::Notify notify){
                 // 打开设置 on a widget shows that widget's settings.
                 auto open=[this,file=path]{weather.Show(file);Open(ManagerPage::Weather);};
@@ -544,7 +537,6 @@ struct DesktopApplication::State {
             Notifier(ManagerPage::Radial),
             [this](bool shortcut){radialShortcutSettings=shortcut;Open(ManagerPage::Radial);}),
         dock(instance,[this]{auto value=this->options.dock;value.verification=this->options.verification;
-                value.animationScope=AnimationScope(this->options);
                 if(!this->options.verification)value.organizer=&organizer;
                 value.managerWindow=[this]{return window.Handle();};
                 if(!value.nowPlaying)value.nowPlaying=[this]{return NowPlayingCover();};return value;}(),
@@ -559,9 +551,6 @@ struct DesktopApplication::State {
         taskbar(instance,TaskbarConfiguration(this->options),
             Notifier(ManagerPage::Taskbar),
             nullptr,this->options.verification?this->options.verificationTaskbar:TaskbarRuntime::PortFactory{}),
-        minimize(instance,this->options.minimizePreferencesPath,
-            Notifier(ManagerPage::MinimizeAnimation),
-            nullptr,AnimationScope(this->options)),
         applicationSettings(instance,SettingsOptions(this->options),
             [this](const std::wstring& message){
                 if(!applicationSettings.HasWork()) {
@@ -1075,9 +1064,27 @@ struct DesktopApplication::State {
     }
     // Every session callback that only forwards a state message to the page.
     std::function<void(const std::wstring&)> Poster(){return [this](const std::wstring& message){Post(message);Wake();};}
-    // The same, and on attention brings the manager up on page.
+    // A failed operation is not a navigation command. Explicit settings menus
+    // still open their requested page; user-initiated errors display a warning.
+    void PresentOperationFailure(const std::wstring& message){
+        if(exiting||(options.verification&&!options.verificationOperationWarning))return;
+        const auto state=nlohmann::json::parse(Utf8(message),nullptr,false);
+        const auto error=state.is_object()&&state.contains("error")&&state["error"].is_string()?state["error"].get<std::string>():std::string{};
+        if(state.is_object()&&state.value("type",std::string{})=="organizer-state"&&
+            (error=="restore"||error=="restore-in-use"))return; // Organizer owns its detailed popup.
+        const bool english=applicationSettings.Preferences().language=="en";
+        const wchar_t* detail=english?L"The operation could not be completed. Please try again.":L"操作未能完成，请重试。";
+        if(error=="save")detail=english?L"Settings could not be saved. Previous settings were retained.":L"设置保存失败，已保留原设置。";
+        else if(error=="archive")detail=english?L"Could not read the selected archive directory. Check the drive and permissions.":L"无法读取所选收纳目录，请检查硬盘连接及访问权限。";
+        else if(error=="open"||error=="target")detail=english?L"The item could not be opened. Check the original file and access permissions.":L"无法打开该项目，请检查原文件及访问权限。";
+        else if(error=="limit")detail=english?L"The component's capacity limit was reached.":L"组件已达到数量上限。";
+        else if(error=="runtime")detail=english?L"The component could not complete the operation. Please check the installation.":L"组件未能完成操作，请检查安装文件。";
+        const HWND manager=window.Handle();
+        const HWND owner=visible&&manager&&GetAncestor(GetForegroundWindow(),GA_ROOT)==manager?manager:nullptr;
+        platform::windows::DesktopOperationWarning().Show(owner,detail,english?L"Ayu Desktop - Operation failed":L"阿虞桌面 - 操作失败",english?L"OK":L"\u786e\u5b9a");
+    }
     std::function<void(const std::wstring&,bool)> Notifier(std::optional<ManagerPage> page={}){
-        return [this,page](const std::wstring& message,bool attention){Post(message);if(attention&&page)Open(*page);Wake();};
+        return [this,page](const std::wstring& message,bool attention){Post(message);if(attention&&page)PresentOperationFailure(message);Wake();};
     }
     void ConfigureServiceLifecycle(){
         const auto start=[](auto& service){return [target=&service]{target->Restore();};};
@@ -1101,7 +1108,6 @@ struct DesktopApplication::State {
         lifecycle.Add({"organizer",210,start(organizer),stop(organizer),[this]{return organizer.Handle()!=nullptr;}});
         lifecycle.Add({"desktop-icons",200,start(desktopIcons),stop(desktopIcons),[this]{return desktopIcons.Running()||desktopIcons.HasRecovery();}});
         lifecycle.Add({"taskbar",310,start(taskbar),stop(taskbar),[this]{return taskbar.HasWork()||(taskbar.Preferences().enabled&&taskbar.Preferences().transparentTaskbar);}});
-        lifecycle.Add({"minimize",300,[this]{if(options.minimizeVisible)minimize.Restore();},stop(minimize),[this]{return minimize.Running();}});
         lifecycle.Add({"radial",30,[this]{if(options.radialVisible)radial.Restore();},stop(radial),[this]{return radial.Running();}});
         lifecycle.Add({"dock",40,start(dock),stop(dock),[this]{return dock.Running()||dock.Snapshot().enabled;}});
         lifecycle.Add({"island",50,[this]{
@@ -1188,7 +1194,7 @@ struct DesktopApplication::State {
         auto modules=nlohmann::json::object();
         for(const auto& snapshot:{clock.State(),calendar.State(),performance.State(),spectrum.State(),pomodoro.State(),countdown.State(),moments.State(),
             almanac.State(),todayTodo.State(),weather.State(),organizer.State(),dock.State(),desktopIcons.State(),
-            taskbar.State(),minimize.State(),wallpaper.State(),applicationSettings.State()}) {
+            taskbar.State(),wallpaper.State(),applicationSettings.State()}) {
             const auto value=nlohmann::json::parse(Utf8(snapshot),nullptr,false);
             if(value.is_object())modules[value.value("type",std::string("unknown"))]=value;
         }
@@ -1478,7 +1484,6 @@ struct DesktopApplication::State {
         Post(glassSettings.State());
         Post(desktopIcons.State());
         Post(taskbar.State());
-        if(options.minimizeVisible)Post(minimize.State());
         const auto wallpaperState=wallpaper.State();
         if(!wallpaperState.empty())Post(wallpaperState);
         Post(applicationSettings.State());
@@ -1495,7 +1500,7 @@ struct DesktopApplication::State {
         PostDiagnosticsState();
     }
     void Open(ManagerPage page){
-        if(exiting||(!options.radialVisible&&page==ManagerPage::Radial)||(!options.minimizeVisible&&page==ManagerPage::MinimizeAnimation))return;
+        if(exiting||(!options.radialVisible&&page==ManagerPage::Radial)||page==ManagerPage::MinimizeAnimation)return;
         if(page==ManagerPage::Music&&!BuiltInMusicEnabled())return;
         navigation=page;
         if(visible){window.Present();Navigate();}
@@ -1504,7 +1509,7 @@ struct DesktopApplication::State {
     void CloseManager(){materialPermission.Cancel();radial.CancelCapture();calendar.ForEach([](CalendarSession& session){session.CancelEditor();});window.RequestClose();}
     void Exit(){
         if(exiting)return;
-        exiting=true;materialPermission.Cancel();updateNotifications.Shutdown();applicationSettings.SetUpdateObserver({});reminders.Shutdown();calendar.ForEach([](CalendarSession& session){session.CancelEditor();});
+        exiting=true;platform::windows::DesktopOperationWarning().Close();materialPermission.Cancel();updateNotifications.Shutdown();applicationSettings.SetUpdateObserver({});reminders.Shutdown();calendar.ForEach([](CalendarSession& session){session.CancelEditor();});
         // WM_QUIT also unwinds a native editor, which reposts it to the page loop.
         if(window.Handle())window.RequestClose();else {awaitingQuit=true;PostQuitMessage(0);}
         Wake();
@@ -1670,9 +1675,6 @@ struct DesktopApplication::State {
         else if(const auto next=ui::TaskbarPreferencesForPage(command,taskbar.Preferences())) {
             taskbar.Apply(*next);Post(taskbar.State());Wake();
         }
-        else if(const auto minimizePreferences=options.minimizeVisible?ui::MinimizePreferencesForPage(command,minimize.Preferences()):std::nullopt) {
-            minimize.Apply(*minimizePreferences);Wake();
-        }
         canvasWidgets.EnsureLegacyVisuals();
     }
     int Run(){
@@ -1705,7 +1707,7 @@ struct DesktopApplication::State {
         // Capture initial state only when the diagnostics feature is enabled.
         if constexpr(diagnostics::FeatureEnabled)for(const auto& snapshot:{clock.State(),calendar.State(),performance.State(),spectrum.State(),
             almanac.State(),todayTodo.State(),weather.State(),organizer.State(),dock.State(),desktopIcons.State(),
-            taskbar.State(),minimize.State(),wallpaper.State(),applicationSettings.State()})
+            taskbar.State(),wallpaper.State(),applicationSettings.State()})
             RecordDiagnosticMessage(Utf8(snapshot));
         updateNotifications.SetLanguage(applicationSettings.Preferences().language=="en");
         if(options.verification&&options.applicationSettings.testPorts.updates) updateNotifications.Start();
@@ -1714,7 +1716,9 @@ struct DesktopApplication::State {
         // they were shown (late desktop at boot, wallpaper WorkerW, Explorer restart).
         ApplicationTray tray;
         const bool verifyTraylessUpdate=options.verification&&options.verificationTraylessUpdateLoop&&options.startHidden&&options.applicationSettings.testPorts.updates;
-        const bool trayAvailable=!verifyTraylessUpdate&&!options.startupProbe&&tray.Create(instance,[this](TrayAction action){Tray(action);},
+        const bool verifyTraylessManager=options.verification&&options.verificationTraylessManagerLoop&&!FindWindowW(L"Shell_TrayWnd",nullptr);
+        const bool verifyTrayless=verifyTraylessUpdate||verifyTraylessManager;
+        const bool trayAvailable=!verifyTrayless&&!options.startupProbe&&tray.Create(instance,[this](TrayAction action){Tray(action);},
             {},
             diagnostics::FeatureEnabled?std::function<void()>([this]{ObserveNativeEffects();}):std::function<void()>{});
         diagnosticTray=trayAvailable?&tray:nullptr;
@@ -1745,7 +1749,7 @@ struct DesktopApplication::State {
             // Opening and drag summaries share the bounded diagnostic frame log.
             if(const auto directory=lume::platform::windows::diag::Directory();!directory.empty())
                 lume::platform::windows::ui_stall::SetLogPath((directory/L"launchpad-frames.log").wstring());
-            while((!exiting||awaitingQuit)&&!opening&&(options.startHidden||lifecycle.HasWork())&&(trayAvailable||verifyTraylessUpdate)){
+            while((!exiting||awaitingQuit)&&!opening&&(options.startHidden||lifecycle.HasWork())&&(trayAvailable||verifyTrayless)){
                 MSG message{};const int got=GetMessageW(&message,nullptr,0,0);
                 if(got<=0){exiting=true;awaitingQuit=false;break;}
                 if(message.message==lume::window_ids::ShellWakeMessage){DrainPendingWork();continue;}
@@ -1803,7 +1807,6 @@ struct DesktopApplication::State {
     TodoBoard todoBoard{todos.get(),[this](const std::string& id,calendar::Date day){OpenIslandTodoEditor(id,day);}};
     DesktopIconsSession desktopIcons;
     TaskbarSession taskbar;
-    MinimizeAnimationSession minimize;
     ApplicationSettingsSession applicationSettings;
     WallpaperSession wallpaper;
     MusicBackgroundSession musicBackground;
@@ -1907,9 +1910,6 @@ int RunDesktopApplication(HINSTANCE instance){
     // untouched so both features can be restored for the next iteration.
     options.radialVisible=false;
     options.notesVisible=false;
-    // The macOS minimize animation is likewise set aside for now: no entry, not
-    // started, its preferences kept.
-    options.minimizeVisible=false;
     options.initialLoginCallback=launch.callback;
     options.applicationSettings.preferencesPath=lume::platform::windows::GetApplicationSettingsPath();
     // The settings page only displays these; resolved here so the session stays
@@ -1949,7 +1949,6 @@ int RunDesktopApplication(HINSTANCE instance){
         options.taskbarPaths.payloadRoot=std::filesystem::path(executable).parent_path()/L"taskbar-runtime";
     }
     options.taskbarPaths.allowSystemEffects=true;
-    options.minimizePreferencesPath=lume::platform::windows::GetMinimizePreferencesPath();
     const auto dataRoot=lume::platform::windows::GetUserDataRootPath();
     if(!dataRoot.empty()) {
         const auto directory=std::filesystem::u8path(dataRoot);

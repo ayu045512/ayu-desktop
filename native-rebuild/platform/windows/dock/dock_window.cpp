@@ -250,8 +250,8 @@ struct DockWindow::Impl {
         animationTargets.Publish(MonitorFromWindow(bar, MONITOR_DEFAULTTONEAREST), table);
     }
     void PublishSlots() {
-        PublishAnimationTargets();
         if (!ports.publishSlots) return;
+        PublishAnimationTargets();
         if (!slots) {
             slotsMapping = CreateFileMappingW(INVALID_HANDLE_VALUE, nullptr, PAGE_READWRITE, 0, sizeof(dock_slots::Table),
                                               ports.slotsName.empty() ? dock_slots::MappingName : ports.slotsName.c_str());
@@ -597,10 +597,13 @@ struct DockWindow::Impl {
             (taskbar::editionUnlocked.load() ||
              (!taskbar::editionLocked.load() &&
               (ports.nativeTaskbarUnlocked ? ports.nativeTaskbarUnlocked() : NativeTaskbarUnlocked())));
-        if (unlocked == taskbarUnlocked) return false;
+        // Only a deliberate keyboard summon may bypass fullscreen suppression.
+        // Windows ownership, permanent native mode and resident-only mode still block it.
+        const bool allowExplicit = fullscreen && look.nativeHandoff;
+        const bool layerChanged = desktopLayer.NativeTaskbarUnlocked(unlocked, allowExplicit);
+        if (unlocked == taskbarUnlocked && !layerChanged) return false;
         taskbarUnlocked = unlocked;
-        desktopLayer.NativeTaskbarUnlocked(unlocked);
-        if (unlocked) {
+        if (desktopLayer.Blocked()) {
             resetOnReveal=true;
             HidePreview();
             // Suppress both HWNDs before any shell-placement message can bring
@@ -757,7 +760,7 @@ struct DockWindow::Impl {
         // The preference changes Explorer ownership, not the large Dock's
         // desktop layer. Only an explicit summon may rise above apps.
         desktopLayer.KeepDesktopDock(look.keepDesktopDock || look.nativeHandoff, look.keepDesktopDock);
-        if(taskbarUnlocked&&pressed!=None){
+        if(desktopLayer.Blocked()&&pressed!=None){
             pressed=None;
             if(GetCapture()==icons)ReleaseCapture();
         }
@@ -1448,6 +1451,8 @@ struct DockWindow::Impl {
         }
     }
     std::shared_ptr<const WidgetBitmap> Snapshot(std::uint64_t window, const std::string& program) {
+        // Production Dock no longer uses the retired Genie shared snapshot channel.
+        if (!ports.publishSlots) return nullptr;
         if (!window || !IsWindow(reinterpret_cast<HWND>(window))) {
             snapshots.erase(window);
             return nullptr;
@@ -1949,7 +1954,7 @@ struct DockWindow::Impl {
         }
         if (message == WM_WINDOWPOSCHANGING && (hwnd == self->icons || hwnd == self->bar)) {
             desktop_level::Changing(l);
-            if (self->taskbarUnlocked) {
+            if (self->desktopLayer.Blocked()) {
                 const auto position = reinterpret_cast<WINDOWPOS*>(l);
                 position->flags = (position->flags & ~SWP_SHOWWINDOW) | SWP_HIDEWINDOW | SWP_NOACTIVATE;
             }

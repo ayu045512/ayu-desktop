@@ -236,7 +236,7 @@ export function mountApplicationSettings(host,{bridge,onBack=()=>{},onLanguage=(
     <div class="application-settings__panel" data-settings-panel="guide" hidden></div>
     <div class="application-settings__panel application-settings__about" data-settings-panel="about" hidden>
     <div class="application-settings__brand"><div class="application-settings__logo">${LUME_LOGO}</div><div class="application-settings__brand-name">阿虞桌面</div>
-    <div class="application-settings__version"><span data-settings-text="version"></span> 1.0.1</div>
+    <div class="application-settings__version"><span data-settings-text="version"></span> 1.0.2</div>
     <p class="application-settings__description">阿虞桌面 · 独立定制版<br>基于开源项目 LumeDesktop · AGPL-3.0<br>本版本通过独立安装包更新。</p>
     <div class="application-settings__update-panel">
       <div class="application-settings__update-actions">

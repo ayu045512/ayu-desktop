@@ -44,7 +44,7 @@ struct Transport final : IUpdateTransport {
         if (cancellation.cancelled) return {{}, "update-cancelled"};
         if (throwOnFetch) throw std::runtime_error("transport failure");
         if (offline) return {{}, "update-offline"};
-        if (current) return {R"({"version":"1.0.1"})", {}};
+        if (current) return {R"({"version":"1.0.2"})", {}};
         return {R"({"version":"1.2.0","downloadUrl":"https://lumedesktop.com/electron.exe"})", {}};
     }
 };

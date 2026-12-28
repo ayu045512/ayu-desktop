@@ -1,3 +1,4 @@
+#include "platform/windows/widget_ui/visual_frame_timer.h"
 #include "apps/shell/canvas_container.h"
 #include "platform/windows/widget_ui/widget_hover_settings.h"
 #include "apps/shell/canvas_folder_location.h"
@@ -272,11 +273,11 @@ public:
         visible_=visible;if(!hwnd_)return;
         if(visible){if(pendingClose_)SetTimer(hwnd_,PreviewLeaveTick,50,nullptr);SetTimer(hwnd_,Tick,1200,nullptr);Refresh(true,false);}
         else{if(previewExpanded_){previewExpanded_=false;pendingClose_=true;StopSizeMotion();SetTimer(hwnd_,PreviewLeaveTick,50,nullptr);}
-            KillTimer(hwnd_,Tick);KillTimer(hwnd_,MotionTick);hoverTick_=0;thumbnails_.Suspend();thumbWanted_.clear();icons_.Suspend();levels_.fill(0);hovered_=-1;pressed_=-1;selected_=-1;dragged_=false;compactPressed_=false;compactHover_=false;compactLevel_=0;}
+            KillTimer(hwnd_,Tick);hoverFrames_.Stop();hoverTick_=0;thumbnails_.Suspend();thumbWanted_.clear();icons_.Suspend();levels_.fill(0);hovered_=-1;pressed_=-1;selected_=-1;dragged_=false;compactPressed_=false;compactHover_=false;compactLevel_=0;}
     }
     std::optional<LRESULT> Event(HWND hwnd,UINT m,WPARAM w,LPARAM l)override{
         if(m==WM_TIMER&&w==MigrationTick){KillTimer(hwnd,MigrationTick);Migrate();return 0;}
-        if(m==WM_TIMER&&w==PreviewSizeTick){StepSizeMotion();return 0;}
+        if(m==WM_TIMER&&w==PreviewSizeTick){const auto frameDone=sizeFrames_.FinishFrame();if(sizeFrames_.Active())StepSizeMotion();return 0;}
         if(m==PreviewDismissMessage()&&m!=0){
             if(previewExpanded_){if(transitioning_){pendingDismiss_=true;if(hwnd_)SetTimer(hwnd_,PreviewLeaveTick,50,nullptr);}else BeginCloseMotion();}
             return 0;
@@ -290,8 +291,9 @@ public:
         }
         if(m==WM_TIMER&&w==Tick){if(visible_){Refresh(false,true);if(iconsChanged_.exchange(false))Paint();}return 0;}
         if(m==WM_TIMER&&w==MotionTick){
-            if(!hover_settings::Get(HoverScope()).item){KillTimer(hwnd,MotionTick);hoverTick_=0;StaticHover();Paint();return 0;}
-            const auto now=GetTickCount64();const auto elapsed=std::clamp(hoverTick_?now-hoverTick_:16ull,1ull,50ull);
+            const auto frameDone=hoverFrames_.FinishFrame();if(!hoverFrames_.Active()||!visible_)return 0;
+            if(!hover_settings::Get(HoverScope()).item){hoverFrames_.Stop();hoverTick_=0;StaticHover();Paint();return 0;}
+            const auto now=VisualAnimationMilliseconds();const auto elapsed=std::clamp(hoverTick_?now-hoverTick_:16.,.5,50.);
             hoverTick_=now;const float mix=1.f-std::pow(.70f,static_cast<float>(elapsed)/16.f*hover_settings::Rate(HoverScope()));
             bool animate=false;
             const float compactTarget=stored_.preview&&!previewExpanded_&&compactHover_?1.f:0.f;
@@ -302,7 +304,7 @@ public:
                 auto& level=levels_[i];level+=(target-level)*mix;
                 if(std::abs(level-target)<.015f)level=target;else animate=true;
             }
-            Paint();if(!animate){KillTimer(hwnd,MotionTick);hoverTick_=0;}return 0;
+            Paint();if(!animate){hoverFrames_.Stop();hoverTick_=0;}return 0;
         }
         if(m==WM_MOUSELEAVE){hovered_=-1;compactHover_=false;StartMotion();return {};}
         if(m==WM_CAPTURECHANGED){pressed_=-1;dragged_=false;compactPressed_=false;StartMotion();return {};}
@@ -494,7 +496,7 @@ private:
     bool ReducedMotion()const{
         BOOL enabled=TRUE;return SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION,0,&enabled,0)&&!enabled;
     }
-    void StopSizeMotion(){if(hwnd_)KillTimer(hwnd_,PreviewSizeTick);sizePhase_=SizePhase::Idle;}
+    void StopSizeMotion(){if(hwnd_)sizeFrames_.Stop();sizePhase_=SizePhase::Idle;}
     bool SizeFrame(float progress){
         const float t=std::clamp(progress,0.f,1.f),eased=1.f-(1.f-t)*(1.f-t)*(1.f-t);
         const int w=static_cast<int>(std::round(sizeFromW_+(sizeToW_-sizeFromW_)*eased));
@@ -512,7 +514,7 @@ private:
     }
     void StepSizeMotion(){
         if(sizePhase_==SizePhase::Idle){StopSizeMotion();return;}
-        const float t=std::min(1.f,static_cast<float>(GetTickCount64()-sizeStarted_)/static_cast<float>(PreviewDuration));
+        const float t=std::min(1.f,static_cast<float>(VisualAnimationMilliseconds()-sizeStarted_)/static_cast<float>(PreviewDuration));
         const auto phase=sizePhase_;
         if(phase==SizePhase::Closing&&t>=1.f){ClosePreview();return;}
         if(!SizeFrame(t)){ClosePreview();return;}
@@ -520,8 +522,8 @@ private:
     }
     bool BeginSizeMotion(SizePhase phase,int toW,int toH){
         sizePhase_=phase;sizeFromW_=width_;sizeFromH_=height_;
-        sizeToW_=static_cast<float>(toW);sizeToH_=static_cast<float>(toH);lastSizeW_=-1;lastSizeH_=-1;sizeStarted_=GetTickCount64();
-        if(ReducedMotion()||!hwnd_||(!SetTimer(hwnd_,PreviewSizeTick,PreviewFrameMs,nullptr))){
+        sizeToW_=static_cast<float>(toW);sizeToH_=static_cast<float>(toH);lastSizeW_=-1;lastSizeH_=-1;sizeStarted_=VisualAnimationMilliseconds();
+        if(ReducedMotion()||!hwnd_||(!sizeFrames_.Start(hwnd_,PreviewSizeTick,PreviewFrameMs))){
             if(phase==SizePhase::Closing)return ClosePreview();
             if(!SizeFrame(1.f)){ClosePreview();return false;}
             FinishOpen();return true;
@@ -646,15 +648,15 @@ private:
             WidgetRect{rect.x+2,rect.y+(stored_.preview?56.f:51.f)+4.f*amount,std::max(0.f,rect.width-4),20};
         c.Text(Title(items_[index]),text,12.f*zoom,0xffffff,.95f,false,stored_.list?WidgetTextAlign::Left:WidgetTextAlign::Center);
     }
-    void StopTimers(){hoverTick_=0;if(hwnd_){KillTimer(hwnd_,Tick);KillTimer(hwnd_,MotionTick);hoverTick_=0;KillTimer(hwnd_,MigrationTick);KillTimer(hwnd_,PreviewLeaveTick);KillTimer(hwnd_,PreviewSizeTick);}}
+    void StopTimers(){hoverTick_=0;if(hwnd_){KillTimer(hwnd_,Tick);hoverFrames_.Stop();hoverTick_=0;KillTimer(hwnd_,MigrationTick);KillTimer(hwnd_,PreviewLeaveTick);sizeFrames_.Stop();}}
     void StaticHover(){
         compactLevel_=stored_.preview&&!previewExpanded_&&compactHover_?1.f:0.f;
         for(size_t i=0;i<items_.size();++i)levels_[i]=static_cast<int>(i)==hovered_||static_cast<int>(i)==pressed_?1.f:
             stored_.preview&&previewExpanded_&&static_cast<int>(i)==selected_?.50f:0.f;
     }
     void StartMotion(){
-        if(!hover_settings::Get(HoverScope()).item){if(hwnd_)KillTimer(hwnd_,MotionTick);hoverTick_=0;StaticHover();Paint();return;}
-        if(hwnd_&&visible_){if(!hoverTick_&&SetTimer(hwnd_,MotionTick,16,nullptr))hoverTick_=GetTickCount64();}else Paint();
+        if(!hover_settings::Get(HoverScope()).item){if(hwnd_)hoverFrames_.Stop();hoverTick_=0;StaticHover();Paint();return;}
+        if(hwnd_&&visible_){if(!hoverTick_&&hoverFrames_.Start(hwnd_,MotionTick,16))hoverTick_=VisualAnimationMilliseconds();}else Paint();
     }
     int TileAt(float x,float y)const{
         if(y<8||y>height_-8||x<8||x>width_-8)return -1;
@@ -771,7 +773,8 @@ private:
     bool dragged_=false,compactPressed_=false,previewExpanded_=false,transitioning_=false,pendingClose_=false,pendingDismiss_=false,compactHover_=false;
     float compactLevel_=0,sizeFromW_=0,sizeFromH_=0,sizeToW_=0,sizeToH_=0;
     int compactW_=160,compactH_=120,lastSizeW_=-1,lastSizeH_=-1;
-    ULONGLONG sizeStarted_=0,hoverTick_=0;SizePhase sizePhase_=SizePhase::Idle;PreviewSize previewPlan_{};
+    VisualFrameTimer hoverFrames_,sizeFrames_;
+    double sizeStarted_=0,hoverTick_=0;SizePhase sizePhase_=SizePhase::Idle;PreviewSize previewPlan_{};
     std::atomic_bool iconsChanged_{false};
 };
 }

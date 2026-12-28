@@ -124,7 +124,7 @@ if(!(Test-Path -LiteralPath $driveChild)){
 # Actual unpack into the resolved child; only fixture files.
 [void](Call 'Extract' @($child,[Action[int]]{param($i)}))
 Equal (Test-Path -LiteralPath (Join-Path $child 'AyuShell.exe')) $true 'fresh executable extracted in child'
-Equal ([version](Get-Item -LiteralPath (Join-Path $child 'AyuShell.exe')).VersionInfo.FileVersion).ToString(3) '1.0.1' 'full fresh executable version'
+Equal ([version](Get-Item -LiteralPath (Join-Path $child 'AyuShell.exe')).VersionInfo.FileVersion).ToString(3) '1.0.2' 'full fresh executable version'
 Equal (Test-Path -LiteralPath (Join-Path $child 'Data')) $false 'no preloaded personal configuration'
 Equal ((Get-FileHash -LiteralPath $marker).Hash) $hash 'unrelated parent file unchanged'
 Equal (Resolve $child $true) $child 'recognized installed directory unchanged when browsed'

@@ -470,6 +470,7 @@ LRESULT CALLBACK NativeClockWindow::WindowProc(HWND window,UINT message,WPARAM w
     case WM_ERASEBKGND: return 1;
     case WM_TIMER:
         if(wparam==hover_card::Timer){
+            const auto frameDone=self->hoverMotion_.FinishFrame();
             if(!window_layer::ContentVisible(window)||self->suspended_){if(self->hoverMotion_.Reset(window))self->hoverRedrawPending_=true;return 0;}
             if(self->hoverMotion_.Step(window))self->Paint();return 0;
         }

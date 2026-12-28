@@ -1,3 +1,4 @@
+#include "platform/windows/widget_ui/visual_frame_timer.h"
 #include "apps/shell/canvas_ring.h"
 #include "platform/windows/widget_ui/widget_hover_settings.h"
 #include "apps/shell/canvas_folder_location.h"
@@ -241,7 +242,7 @@ public:
         if(message==WM_TIMER){
             if(wp==IconMessage){if(visible_&&hwnd==window_)Repaint();return 0;}
             if(wp==IconRetryTimer){if(++iconRetries_>=2||!visible_)KillTimer(hwnd,IconRetryTimer);if(visible_)icons_.RetryMissing();return 0;}
-            if(wp==AnimateTimer){Tick();return 0;}
+            if(wp==AnimateTimer){const auto frameDone=animationFrames_.FinishFrame();if(timer_)Tick();return 0;}
         }
         if(message==WM_SETTINGCHANGE){theme_=WindowsTheme();Repaint();return {};}
         if(message==WM_MOUSEWHEEL||message==WM_MOUSEHWHEEL){
@@ -329,7 +330,7 @@ public:
         visible_=shown;
         if(!window_)return;
         if(!shown){
-            KillTimer(window_,AnimateTimer);KillTimer(window_,IconRetryTimer);timer_=false;
+            animationFrames_.Stop();KillTimer(window_,IconRetryTimer);timer_=false;
             if(dragging_&&GetCapture()==window_)ReleaseCapture();
             dragging_=false;hover_=-1;pointerInside_=false;clicks_.Cancel();levels_.fill(0);velocity_=0;target_=rotation_=std::round(rotation_);
             icons_.Suspend();
@@ -469,13 +470,13 @@ private:
     void StartTimer(){if(window_&&visible_){
         if(!hover_settings::Get(HoverScope()).item){
             StaticHover();
-            if(dragging_||std::abs(target_-rotation_)<=.003f){if(timer_)KillTimer(window_,AnimateTimer);timer_=false;Repaint();return;}
+            if(dragging_||std::abs(target_-rotation_)<=.003f){if(timer_)animationFrames_.Stop();timer_=false;Repaint();return;}
         }
-        if(!timer_){lastTick_=GetTickCount64();timer_=SetTimer(window_,AnimateTimer,16,nullptr)!=0;}Repaint();
+        if(!timer_){lastTick_=VisualAnimationMilliseconds();timer_=animationFrames_.Start(window_,AnimateTimer,16);}Repaint();
     }}
     void Tick(){
-        if(!window_||!visible_){if(window_)KillTimer(window_,AnimateTimer);timer_=false;return;}
-        const auto now=GetTickCount64();
+        if(!window_||!visible_){if(window_)animationFrames_.Stop();timer_=false;return;}
+        const auto now=VisualAnimationMilliseconds();
         const float dt=Clamp(static_cast<float>(now-lastTick_)/1000.f,.001f,.05f);lastTick_=now;
         bool still=false;
         if(!dragging_){
@@ -491,7 +492,7 @@ private:
         }
         Repaint();
         if(!still){
-            KillTimer(window_,AnimateTimer);timer_=false;
+            animationFrames_.Stop();timer_=false;
             // Bound angles after each settled motion; keeps precision over days.
             if(!dragging_)rotation_=target_=static_cast<float>(Wrap(std::lround(rotation_)));
             // Rotation never writes a selected application to disk.
@@ -553,7 +554,7 @@ private:
     }
     void Stop(){
         if(window_){
-            KillTimer(window_,AnimateTimer);KillTimer(window_,IconRetryTimer);timer_=false;
+            animationFrames_.Stop();KillTimer(window_,IconRetryTimer);timer_=false;
             if(dragging_&&GetCapture()==window_)ReleaseCapture();
         }
         window_=nullptr;visible_=false;dragging_=false;timer_=false;hover_=-1;pointerInside_=false;clicks_.Cancel();levels_.fill(0);
@@ -570,7 +571,8 @@ private:
     bool initialized_=false,visible_=false,dragging_=false,moved_=false,timer_=false,pointerInside_=false,lastAngleValid_=false;
     float pointerX_=0,pointerY_=0;
     RingClickGate clicks_;
-    ULONGLONG lastTick_=0,lastMove_=0;
+    VisualFrameTimer animationFrames_;
+    double lastTick_=0;ULONGLONG lastMove_=0;
     fs::path menuFolder_;
     std::array<float,Slots> levels_{};
 };
